@@ -1694,6 +1694,93 @@ Respond in JSON mapping each exact chunkId to its 1-sentence label:
 }
 
 /**
+ * 4e. Verify whether a user-uploaded PDF matches a specific missing BibTeX citation
+ * by passing the native PDF directly to Gemini Neon (Low effort).
+ */
+export async function verifyUploadedRefPdfWithGemini({
+  pdfBuffer,
+  originalFilename = 'upload.pdf',
+  expectedKey = '',
+  expectedTitle = '',
+  expectedAuthor = '',
+  expectedYear = '',
+}) {
+  const settings = loadAiSettings();
+  if (!pdfBuffer || !Buffer.isBuffer(pdfBuffer) || pdfBuffer.length < 100) {
+    return { skipped: true, matches: true, reason: 'Empty buffer check skipped.' };
+  }
+  if (pdfBuffer.length > MAX_NATIVE_PDF_BYTES) {
+    return { skipped: true, matches: true, reason: 'PDF larger than 19 MB verification limit; linked directly.' };
+  }
+  if (settings.provider === 'web-handoff') {
+    return { skipped: true, matches: true, reason: 'Web handoff mode active; skipped automated check.' };
+  }
+  if (settings.provider === 'pi-gemini-app' && !readPiAuthEntry().authenticated) {
+    return { skipped: true, matches: true, reason: 'Gemini not signed in; linked directly.' };
+  }
+  if (settings.provider === 'gemini-api' && !settings.apiKey && !process.env.GEMINI_API_KEY) {
+    return { skipped: true, matches: true, reason: 'Gemini API key missing; linked directly.' };
+  }
+
+  const pdfFiles = [
+    {
+      filename: originalFilename,
+      label: `Uploaded PDF: ${originalFilename}`,
+      sizeBytes: pdfBuffer.length,
+      dataUrl: `data:application/pdf;base64,${pdfBuffer.toString('base64')}`,
+    },
+  ];
+
+  const systemInstruction = `You are a fast, accurate academic bibliography verifier.
+Inspect the attached PDF file (especially its title, authors, abstract, and publication year on page 1) and determine whether it is the SAME research paper (including arXiv preprint, conference, journal, or thesis version of that paper) as the expected BibTeX citation.
+Return ONLY valid JSON:
+{
+  "matches": true or false,
+  "confidence": "high" | "medium" | "low",
+  "detectedTitle": "Exact paper title seen in the PDF",
+  "detectedAuthors": "First few authors seen in the PDF",
+  "reason": "One concise sentence explaining why it matches or does not match"
+}`;
+
+  const userPrompt = `EXPECTED BIBTEX CITATION:
+- Key: ${expectedKey}
+- Title: ${expectedTitle}
+- Author(s): ${expectedAuthor || '(not specified)'}
+- Year: ${expectedYear || '(not specified)'}
+- Uploaded filename: ${originalFilename}
+
+Does the attached PDF correspond to this expected citation? Respond in JSON only.`;
+
+  try {
+    const res = await callGeminiModel({
+      systemInstruction,
+      userPrompt,
+      pdfFiles,
+      expectJson: true,
+      modelOverride: settings.provider === 'pi-gemini-app' ? 'gemini-neon' : 'gemini-4-neon',
+      effortOverride: 'low',
+      timeoutMs: 60000,
+    });
+    const parsed = res?.parsed;
+    if (parsed && typeof parsed.matches === 'boolean') {
+      return {
+        skipped: false,
+        matches: parsed.matches,
+        confidence: String(parsed.confidence || 'medium'),
+        detectedTitle: String(parsed.detectedTitle || ''),
+        detectedAuthors: String(parsed.detectedAuthors || ''),
+        reason: String(parsed.reason || ''),
+        model: res.model,
+        effort: res.effort,
+      };
+    }
+    return { skipped: true, matches: true, reason: 'Unstructured response; accepted upload.' };
+  } catch (err) {
+    return { skipped: true, matches: true, reason: `Verification skipped (${err.message}).` };
+  }
+}
+
+/**
  * 5. Parse a manually pasted Gemini Web response (from web-handoff mode) cleanly.
  */
 export function parsePastedGeminiResponse(rawText) {

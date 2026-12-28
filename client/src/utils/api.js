@@ -108,11 +108,14 @@ export const api = {
     }),
   getRefDownloadStatus: (project) =>
     request(`/api/refs/download-status?project=${encodeURIComponent(project)}`),
-  uploadFile: (project, file, folder = '') => {
+  uploadFile: (project, file, folder = '', extraFields = {}) => {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('project', project);
     if (folder) fd.append('folder', folder);
+    for (const [k, v] of Object.entries(extraFields || {})) {
+      if (v !== undefined && v !== null && v !== '') fd.append(k, String(v));
+    }
     return request(`/api/upload?project=${encodeURIComponent(project)}`, { method: 'POST', body: fd });
   },
 

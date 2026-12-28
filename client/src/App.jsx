@@ -269,6 +269,7 @@ export default function App() {
   const [references, setReferences] = useState({ citations: [], pdfs: [], missingBibKeys: [], refDirRelative: '' });
   const [refDownloading, setRefDownloading] = useState(false);
   const [refDownloadProgress, setRefDownloadProgress] = useState(null);
+  const [verifyingUploadKey, setVerifyingUploadKey] = useState(null);
   const [refLabelProgress, setRefLabelProgress] = useState(null);
   const [adaptationSummary, setAdaptationSummary] = useState(null);
   const [activeParagraph, setActiveParagraph] = useState(null);
@@ -318,6 +319,7 @@ export default function App() {
 
   const wsRef = useRef(null);
   const fileUploadRef = useRef(null);
+  const uploadTargetCitRef = useRef(null); // When uploading via a specific Missing Ref PDF card
   const loadedWorkspaceProjectRef = useRef(null);
   const loadSeqRef = useRef(0);
   const dirtyFilesRef = useRef(dirtyFiles);
@@ -1317,21 +1319,74 @@ export default function App() {
     );
   };
 
+  const triggerUploadForMissingRef = (cit) => {
+    uploadTargetCitRef.current = cit || null;
+    fileUploadRef.current?.click();
+  };
+
   const handleUploadFile = async (e) => {
     const file = e.target.files?.[0];
+    const targetCit = uploadTargetCitRef.current;
+    uploadTargetCitRef.current = null;
+    e.target.value = '';
     if (!file) return;
+
+    const isPdf = file.name.toLowerCase().endsWith('.pdf');
+    const folder = isPdf ? 'references' : '';
+    const extraFields =
+      isPdf && targetCit?.key
+        ? {
+            targetKey: targetCit.key,
+            targetTitle: targetCit.title || '',
+            targetAuthor: targetCit.author || '',
+            targetYear: targetCit.year || '',
+          }
+        : {};
+
     try {
-      const folder = file.name.toLowerCase().endsWith('.pdf') ? 'references' : '';
-      const res = await api.uploadFile(project, file, folder);
-      await loadProjectData(project);
-      notify(`Uploaded ${res.path}`, 'success');
-      if (file.name.toLowerCase().endsWith('.pdf')) {
-        openRefPdf(res.path, file.name);
+      if (extraFields.targetKey) {
+        setVerifyingUploadKey(extraFields.targetKey);
+        notify(`Verifying "${file.name}" against ${extraFields.targetKey} with Gemini Neon (Low)...`, 'info');
+      }
+
+      let res = await api.uploadFile(project, file, folder, extraFields);
+
+      if (res?.mismatch && extraFields.targetKey) {
+        const v = res.verification || {};
+        const okAnyway = window.confirm(
+          `Gemini Neon (Low) detected a possible mismatch!\n\n` +
+            `Expected: "${targetCit.title}" (${targetCit.key})\n` +
+            `Uploaded PDF looks like: "${v.detectedTitle || file.name}"${v.detectedAuthors ? ` by ${v.detectedAuthors}` : ''}\n` +
+            `${v.reason ? `Reason: ${v.reason}\n` : ''}\n` +
+            `Do you still want to integrate this PDF for ${targetCit.key} anyway?`
+        );
+        if (!okAnyway) {
+          notify(`Upload canceled — "${file.name}" did not match ${targetCit.key}.`, 'info');
+          return;
+        }
+        res = await api.uploadFile(project, file, folder, { ...extraFields, forceLink: 'true' });
+      }
+
+      if (res?.references) {
+        setReferences(res.references);
+      } else {
+        await loadProjectData(project);
+      }
+
+      if (extraFields.targetKey && res?.ok) {
+        const verifiedTag = res.verification && !res.verification.skipped ? ' (verified by Gemini Neon Low)' : '';
+        notify(`Integrated "${res.filename}" into ${extraFields.targetKey}${verifiedTag}!`, 'success');
+      } else {
+        notify(`Uploaded ${res.path}`, 'success');
+      }
+
+      if (isPdf && res?.path) {
+        openRefPdf(res.path, targetCit?.title || file.name, { citationKey: extraFields.targetKey || '' });
       }
     } catch (err) {
       notify(err.message, 'error');
     } finally {
-      e.target.value = '';
+      setVerifyingUploadKey(null);
     }
   };
 
@@ -2087,10 +2142,16 @@ export default function App() {
                             type="button"
                             className="btn btn-sm"
                             style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
-                            title={`Upload local PDF for ${cit.key} (name it ${cit.key}.pdf to auto-link)`}
-                            onClick={() => fileUploadRef.current?.click()}
+                            disabled={verifyingUploadKey === cit.key}
+                            title={`Upload local PDF for ${cit.key} — verified by Gemini Neon (Low) and linked automatically`}
+                            onClick={() => triggerUploadForMissingRef(cit)}
                           >
-                            <Upload size={10} /> Upload
+                            {verifyingUploadKey === cit.key ? (
+                              <Loader2 size={10} className="spin" />
+                            ) : (
+                              <Upload size={10} />
+                            )}
+                            {verifyingUploadKey === cit.key ? 'Checking...' : 'Upload'}
                           </button>
                         </div>
                       </div>

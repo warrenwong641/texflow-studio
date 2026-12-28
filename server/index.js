@@ -79,6 +79,7 @@ import {
   checkParagraphIntegrity,
   parsePastedGeminiResponse,
   chatWithContext,
+  verifyUploadedRefPdfWithGemini,
 } from './services/aiService.js';
 import { CollabManager } from './services/collabService.js';
 
@@ -576,14 +577,54 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
 
     // Reference PDFs ALWAYS go into the separate reference-pdfs/<project>/ folder (never inside the TeX project!)
     if (isPdf && (!targetFolder || targetFolder === 'references' || targetFolder === 'ref-library')) {
+      const targetKey = String(req.body?.targetKey || '').trim();
+      const targetTitle = String(req.body?.targetTitle || '').trim();
+      const targetAuthor = String(req.body?.targetAuthor || '').trim();
+      const targetYear = String(req.body?.targetYear || '').trim();
+      const forceLink = String(req.body?.forceLink || '') === 'true';
+
+      let verification = null;
+      if (targetKey && !forceLink) {
+        verification = await verifyUploadedRefPdfWithGemini({
+          pdfBuffer: req.file.buffer,
+          originalFilename: req.file.originalname,
+          expectedKey: targetKey,
+          expectedTitle: targetTitle,
+          expectedAuthor: targetAuthor,
+          expectedYear: targetYear,
+        });
+
+        if (verification && verification.skipped === false && verification.matches === false) {
+          return res.json({
+            ok: false,
+            mismatch: true,
+            targetKey,
+            targetTitle,
+            verification,
+          });
+        }
+      }
+
       const refDir = getRefLibraryDir(projectId);
-      const full = resolveSafePath(refDir, safeName);
+      // When uploading for a specific missing citation, save using the citation key so it ALWAYS links cleanly!
+      const finalName = targetKey
+        ? `${targetKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`
+        : safeName;
+      const full = resolveSafePath(refDir, finalName);
       fs.writeFileSync(full, req.file.buffer);
+
+      // Refresh local per-page Ref PDF index in background so Ref Snippets & AI Match pick it up immediately
+      ensureProjectRefIndex(projectId, projectDir, { force: true }).catch(() => {});
+
       collab.broadcast({ type: 'tree-changed', projectId });
+      const references = getReferencePapers(projectId, projectDir);
       return res.json({
         ok: true,
-        path: `ref:${safeName}`,
-        filename: safeName,
+        path: `ref:${finalName}`,
+        filename: finalName,
+        linkedKey: targetKey || null,
+        verification,
+        references,
         refLibrary: true,
         size: req.file.size,
       });

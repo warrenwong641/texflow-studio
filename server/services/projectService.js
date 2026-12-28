@@ -428,11 +428,41 @@ export function getReferencePapers(projectId, projectDir) {
         if (!matchedPdf) {
           const cleanKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
           const cleanArxiv = arxivId.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const titleStop = new Set(['the', 'and', 'for', 'with', 'from', 'over', 'into', 'via', 'using', 'based', 'of', 'in', 'on', 'to', 'by', 'an']);
+          const titleWords = title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter((w) => (w.length >= 3 || /^\d+$/.test(w)) && !titleStop.has(w));
+          const titleNorm = title.toLowerCase().replace(/[^a-z0-9]/g, '');
+
           matchedPdf = pdfFiles.find((p) => {
-            const base = path.basename(p.name, '.pdf').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const baseRaw = path.basename(p.name, '.pdf');
+            const base = baseRaw.toLowerCase().replace(/[^a-z0-9]/g, '');
             if (base === cleanKey) return true;
             if (cleanArxiv && base.includes(cleanArxiv)) return true;
-            return base.length >= 6 && (base.includes(cleanKey) || cleanKey.includes(base));
+            if (base.length >= 6 && (base.includes(cleanKey) || cleanKey.includes(base))) return true;
+            if (titleNorm.length >= 10 && (base.includes(titleNorm) || titleNorm.includes(base))) return true;
+            if (titleWords.length >= 2) {
+              const fileWords = new Set(
+                baseRaw
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim()
+                  .split(/\s+/)
+                  .filter((w) => (w.length >= 3 || /^\d+$/.test(w)) && !titleStop.has(w))
+              );
+              if (fileWords.size >= 2) {
+                let hits = 0;
+                for (const w of titleWords) {
+                  if (fileWords.has(w)) hits++;
+                }
+                const ratio = hits / Math.min(titleWords.length, fileWords.size);
+                if (hits >= Math.min(3, titleWords.length) && ratio >= 0.72) return true;
+              }
+            }
+            return false;
           });
         }
 
