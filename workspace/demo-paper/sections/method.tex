@@ -1,0 +1,21 @@
+\section{Methodology}
+\label{sec:method}
+
+Let $X \in \mathbb{R}^{N \times d}$ denote the concatenated token embeddings of the active manuscript and open reference documents. We partition $X$ into contiguous blocks $B_1, B_2, \dots, B_M$ of fixed length $L$, where $M = \lceil N / L \rceil$.
+
+\subsection{Salience-Guided Block Routing}
+For each query block $Q_i \in \mathbb{R}^{L \times d}$ and candidate key block $K_j \in \mathbb{R}^{L \times d}$, we compute a pooled block descriptor $\bar{q}_i = \frac{1}{L}\sum_{t=1}^L Q_{i,t}$ and $\bar{k}_j = \frac{1}{L}\sum_{t=1}^L K_{j,t}$. The routing score is defined as:
+\begin{equation}
+  s(i, j) = \frac{\bar{q}_i^{\top} \bar{k}_j}{\sqrt{d}} + \beta \cdot \mathbb{I}\!\left[j \in \mathcal{C}(i)\right],
+  \label{eq:routing}
+\end{equation}
+where $\mathcal{C}(i)$ denotes the set of explicitly cited reference blocks linked to section $i$, and $\beta > 0$ is a learnable citation prior.
+
+\begin{theorem}[Approximation Bound]
+Suppose the attention weights outside the top-$k$ routed blocks have cumulative mass at most $\varepsilon$. Then the sparse attention output $\hat{Y}_i$ satisfies
+\begin{equation}
+  \left\| Y_i - \hat{Y}_i \right\|_2 \le 2\varepsilon \max_{j} \| V_j \|_2.
+\end{equation}
+\end{theorem}
+
+This result guarantees that whenever reference citations are concentrated in a compact subset of blocks, sparse attention remains close to full dense attention while cutting compute cost from $O(N^2 d)$ down to $O(N k L d)$.

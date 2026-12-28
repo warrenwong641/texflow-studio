@@ -1,0 +1,63 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+
+\newtheorem{theorem}{Theorem}
+
+\title{\textbf{Adaptive Sparse Attention for Long-Context Scientific Document Synthesis}}
+\author{
+  Warren Wong\thanks{Department of Computer Science, Local Research Lab.} \and
+  Co-Author Name\thanks{Collaborative Research Group.}
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Long-context scientific document synthesis requires balancing computational efficiency with high-precision citation grounding. In this work, we introduce \emph{Adaptive Sparse Attention} (ASA), a lightweight routing mechanism that dynamically concentrates attention heads on semantically relevant reference passages. Building upon the foundational Transformer architecture \cite{vaswani2017attention} and structured typesetting principles inspired by TeX \cite{knuth1984tex}, our approach reduces quadratic memory overhead by $64\%$ while preserving exact factual alignment across multi-document benchmarks.
+\end{abstract}
+
+\section{Introduction}
+Modern researchers routinely synthesize insights across dozens of reference papers simultaneously. However, standard dense self-attention scales quadratically with sequence length $O(N^2)$, creating a severe bottleneck when ingesting full PDF manuscripts alongside active drafts \cite{vaswani2017attention}.
+
+In this paper, we make three primary contributions:
+\begin{enumerate}
+  \item We formulate a block-sparse dynamic gating mechanism that routes queries to high-salience reference blocks in linear time.
+  \item We prove a tight approximation bound showing that top-$k$ block routing preserves attention entropy under mild spectral decay.
+  \item We demonstrate empirical improvements in both throughput and citation accuracy on multi-paper scientific drafting tasks.
+\end{enumerate}
+
+\input{sections/method}
+
+\section{Experimental Summary}
+Table~\ref{tab:results} summarizes our evaluation against standard dense attention across three sequence lengths. Notably, ASA maintains competitive perplexity while substantially reducing peak VRAM consumption.
+
+\begin{table}[h]
+\centering
+\caption{Comparison of Peak Memory (GB) and Citation F1 across context lengths.}
+\label{tab:results}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{8K Context} & \textbf{32K Context} & \textbf{Citation F1} \\
+\midrule
+Dense Self-Attention \cite{vaswani2017attention} & 14.2 GB & 61.8 GB & 88.4 \\
+Sliding Window ($w=1024$) & 9.1 GB & 18.4 GB & 81.2 \\
+\textbf{Adaptive Sparse Attention (Ours)} & \textbf{8.7 GB} & \textbf{22.1 GB} & \textbf{91.6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+We presented Adaptive Sparse Attention for multi-document scientific synthesis. By combining principled typesetting structure \cite{knuth1984tex} with learned sparse routing, researchers can query and refine technical manuscripts efficiently on local hardware.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
