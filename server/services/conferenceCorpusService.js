@@ -335,41 +335,76 @@ async function fetchTop10PapersMetadata(conferenceName) {
 
   // 3. Crossref fallback (free, high-reliability venue citation sorting when OpenAlex/S2 rate-limit shared IPs)
   if (candidates.size < 10) {
-    const venueQuery = aliases[0] || conferenceName;
-    const crUrl = `https://api.crossref.org/works?query.container-title=${encodeURIComponent(
-      venueQuery
-    )}&filter=from-pub-date:${minYear}-01-01&sort=is-referenced-by-count&order=desc&rows=25`;
-    const cr = await fetchJsonWithTimeout(crUrl, 15000, {
-      'User-Agent': 'TexFlowStudio/1.0 (mailto:texflow@local.dev)',
-    });
-    for (const item of cr?.message?.items || []) {
-      const title = Array.isArray(item.title) ? item.title[0] : item.title || '';
-      if (!title || title.length < 6) continue;
-      const year =
-        item.published?.['date-parts']?.[0]?.[0] ||
-        item.issued?.['date-parts']?.[0]?.[0] ||
-        effectiveMaxYear;
-      const authors = (item.author || [])
-        .slice(0, 4)
-        .map((a) => [a.given, a.family].filter(Boolean).join(' '))
-        .filter(Boolean)
-        .join(', ');
-      const pdfLink = (item.link || []).find((l) => /pdf/i.test(l['content-type'] || '') || /\.pdf$/i.test(l.URL || ''));
-      const cleanAbs = String(item.abstract || '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      addCandidate({
-        id: String(item.DOI || `cr-${candidates.size + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_'),
-        title,
-        authors,
-        year,
-        citationCount: item['is-referenced-by-count'] || 0,
-        venue: (Array.isArray(item['container-title']) ? item['container-title'][0] : item['container-title']) || conferenceName,
-        doi: item.DOI || '',
-        pdfUrl: pdfLink?.URL || '',
-        abstract: cleanAbs,
+    const GENERIC_VENUE_WORDS = new Set([
+      'ieee', 'acm', 'proc', 'proceedings', 'international', 'conference', 'symposium',
+      'annual', 'meeting', 'workshop', 'transactions', 'journal', 'advances', 'on', 'of', 'the', 'and', 'in', 'for', 'cvf',
+    ]);
+    const rawTrim = conferenceName.trim();
+    const rawTokens = rawTrim.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const keyTokens = rawTokens.filter((t) => !GENERIC_VENUE_WORDS.has(t) && t.length >= 2);
+    const aliasTokens = (aliases[0] || rawTrim)
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => !GENERIC_VENUE_WORDS.has(t) && t.length >= 3);
+
+    const venueMatchesItem = (containerStr) => {
+      const low = String(containerStr || '').toLowerCase();
+      if (!low) return false;
+      // Match distinctive short acronym (e.g., ICML, CVPR, OSDI, SOSP) as a word boundary
+      if (keyTokens.length > 0 && keyTokens.every((t) => new RegExp(`\\b${t}\\b`, 'i').test(low))) {
+        return true;
+      }
+      // Or match >= 65% of distinctive full-name keywords
+      if (aliasTokens.length > 0) {
+        const hits = aliasTokens.filter((t) => low.includes(t)).length;
+        if (hits >= Math.max(1, Math.ceil(aliasTokens.length * 0.65))) return true;
+      }
+      return false;
+    };
+
+    const crQueries = Array.from(new Set([rawTrim, aliases[0] || rawTrim])).slice(0, 2);
+    for (const q of crQueries) {
+      if (candidates.size >= 15) break;
+      const crUrl = `https://api.crossref.org/works?query.container-title=${encodeURIComponent(
+        q
+      )}&filter=from-pub-date:${minYear}-01-01&sort=is-referenced-by-count&order=desc&rows=35`;
+      const cr = await fetchJsonWithTimeout(crUrl, 15000, {
+        'User-Agent': 'TexFlowStudio/1.0 (mailto:texflow@local.dev)',
       });
+      for (const item of cr?.message?.items || []) {
+        const title = Array.isArray(item.title) ? item.title[0] : item.title || '';
+        if (!title || title.length < 6) continue;
+        const venueStr =
+          (Array.isArray(item['container-title']) ? item['container-title'][0] : item['container-title']) || '';
+        if (!venueMatchesItem(venueStr)) continue;
+        const year =
+          item.published?.['date-parts']?.[0]?.[0] ||
+          item.issued?.['date-parts']?.[0]?.[0] ||
+          effectiveMaxYear;
+        const authors = (item.author || [])
+          .slice(0, 4)
+          .map((a) => [a.given, a.family].filter(Boolean).join(' '))
+          .filter(Boolean)
+          .join(', ');
+        const pdfLink = (item.link || []).find(
+          (l) => /pdf/i.test(l['content-type'] || '') || /\.pdf$/i.test(l.URL || '')
+        );
+        const cleanAbs = String(item.abstract || '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        addCandidate({
+          id: String(item.DOI || `cr-${candidates.size + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_'),
+          title,
+          authors,
+          year,
+          citationCount: item['is-referenced-by-count'] || 0,
+          venue: venueStr || conferenceName,
+          doi: item.DOI || '',
+          pdfUrl: pdfLink?.URL || '',
+          abstract: cleanAbs,
+        });
+      }
     }
   }
 
