@@ -69,6 +69,7 @@ export default function OutlineWorkspace({
   outlineSyncPayload = null,
   onCompile,
   onAddAiSnip,
+  onSynctexClick,
   onOpenConferenceSettings,
   onOutlineRewrittenInPlace,
   onHistoryRestoredInOutline,
@@ -1044,6 +1045,7 @@ export default function OutlineWorkspace({
               pdfJumpTarget={outlinePdfJump}
               onCompile={() => onCompile?.({ backgroundForOutline: true })}
               onAddAiSnip={onAddAiSnip}
+              onSynctexClick={onSynctexClick}
             />
           </div>
         </div>

@@ -485,20 +485,22 @@ export default function TexEditorTab({
     view.dispatch({ effects: setErrorLinesEffect.of(Decoration.set(decos)) });
   }, [compileErrors, tab.path, content]);
 
-  // Jump to line when clicking an error or grammar issue
+  // Jump to line when clicking an error, grammar issue, or SyncTeX double-click on Compiled PDF
   useEffect(() => {
     if (!jumpTarget || jumpTarget.file !== tab.path) return;
     const view = viewRef.current;
     if (!view) return;
+    // Wait one tick if this tab just mounted and content hasn't synced into CodeMirror yet
+    if (view.state.doc.length === 0 && (content || '').length > 0) return;
     const targetLine = Math.max(1, Math.min(jumpTarget.line || 1, view.state.doc.lines));
     const info = view.state.doc.line(targetLine);
     view.dispatch({
       selection: { anchor: info.from, head: info.to },
-      scrollIntoView: true,
+      effects: EditorView.scrollIntoView(info.from, { y: 'center' }),
     });
     view.focus();
     onClearJump?.();
-  }, [jumpTarget, tab.path]);
+  }, [jumpTarget, tab.path, content]);
 
   // Notify App whenever the active paragraph changes so Ref Snippets tab stays live-synced!
   useEffect(() => {

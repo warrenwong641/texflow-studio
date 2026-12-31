@@ -84,49 +84,145 @@ export async function inspectCompiledPdfBudget(projectDir, pdfRelPath = 'main.pd
   };
 }
 
+function collectTexFiles(projectDir, relDir = '', out = []) {
+  const skip = new Set(['.git', '.texflow', 'node_modules', 'reference-pdfs', 'references']);
+  const dir = relDir ? path.join(projectDir, relDir) : projectDir;
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (skip.has(entry.name)) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      collectTexFiles(projectDir, rel, out);
+    } else if (entry.name.toLowerCase().endsWith('.tex')) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+function normalizeTexForMatch(str) {
+  return String(str || '')
+    .replace(/%.*$/gm, ' ')
+    .replace(/\\(?:cite|ref|eqref|label|usepackage|input|include)\*?\{[^}]*\}/g, ' ')
+    .replace(/\\[a-zA-Z@]+\*?/g, ' ')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .toLowerCase()
+    .trim();
+}
+
+function fallbackFindTexLocationByText(projectDir, clickedText) {
+  const queryNorm = normalizeTexForMatch(clickedText);
+  const queryWords = queryNorm.split(/\s+/).filter((w) => w.length >= 3);
+  if (queryWords.length === 0) return null;
+
+  const querySet = new Set(queryWords);
+  const texFiles = collectTexFiles(projectDir);
+  let best = null;
+
+  for (const relFile of texFiles) {
+    let lines;
+    try {
+      lines = fs.readFileSync(path.join(projectDir, relFile), 'utf8').split(/\r?\n/);
+    } catch {
+      continue;
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = lines[i];
+      if (!rawLine || rawLine.trim().startsWith('%')) continue;
+      const winText = [rawLine, lines[i + 1] || ''].join(' ');
+      const lineNorm = normalizeTexForMatch(rawLine);
+      const winNorm = normalizeTexForMatch(winText);
+      if (!winNorm) continue;
+
+      const winWords = new Set(winNorm.split(/\s+/).filter((w) => w.length >= 3));
+      const lineWords = new Set(lineNorm.split(/\s+/).filter((w) => w.length >= 3));
+
+      let lineHits = 0;
+      let winHits = 0;
+      for (const w of querySet) {
+        if (lineWords.has(w)) lineHits++;
+        if (winWords.has(w)) winHits++;
+      }
+
+      if (winHits === 0) continue;
+      const exactBonus = queryNorm.length >= 10 && winNorm.includes(queryNorm.slice(0, 32)) ? 5 : 0;
+      const score = lineHits * 1.4 + winHits * 0.8 + (winHits / querySet.size) * 2.5 + exactBonus;
+      if (!best || score > best.score) {
+        best = { file: relFile, line: i + 1, score, winHits };
+      }
+    }
+  }
+
+  if (!best || best.winHits < Math.min(2, querySet.size)) return null;
+  return {
+    ok: true,
+    file: best.file,
+    line: best.line,
+    column: 1,
+    method: 'text-fallback',
+  };
+}
+
 /**
  * Inverse SyncTeX: PDF (page, x, y in PDF points) -> exact .tex file & line number.
+ * Falls back to matching clicked PDF text against project .tex files if SyncTeX is unavailable.
  */
-export async function synctexInverseJump(projectDir, { pdfFile = 'main.pdf', page = 1, x = 72, y = 72 }) {
+export async function synctexInverseJump(projectDir, { pdfFile = 'main.pdf', page = 1, x = 72, y = 72, clickedText = '' }) {
   const fullPdf = resolveSafePath(projectDir, pdfFile);
   if (!fs.existsSync(fullPdf)) {
     throw new Error(`Compiled PDF not found: ${pdfFile}`);
   }
   const synctexGz = fullPdf.replace(/\.pdf$/i, '.synctex.gz');
-  if (!fs.existsSync(synctexGz)) {
-    throw new Error('SyncTeX file (.synctex.gz) not found yet. Compile once to generate SyncTeX data.');
+
+  let synctexErr = null;
+  if (fs.existsSync(synctexGz)) {
+    try {
+      const arg = `${Math.max(1, Math.round(page))}:${Math.round(x)}:${Math.round(y)}:${fullPdf}`;
+      const { stdout } = await execFileAsync('synctex', ['edit', '-o', arg], {
+        cwd: projectDir,
+        timeout: 8000,
+      });
+
+      const text = String(stdout || '');
+      const inputMatch = text.match(/^Input:(.+)$/m);
+      const lineMatch = text.match(/^Line:(\d+)$/m);
+      const colMatch = text.match(/^Column:(-?\d+)$/m);
+
+      if (inputMatch && lineMatch) {
+        const rawInput = inputMatch[1].trim();
+        const absInput = path.resolve(projectDir, rawInput);
+        const absProj = path.resolve(projectDir);
+        let relFile = path.relative(absProj, absInput).replace(/\\/g, '/');
+        if (relFile.startsWith('..')) {
+          relFile = rawInput.replace(/\\/g, '/').replace(/^\.\//, '');
+        }
+        // Only accept if file actually exists inside project
+        if (fs.existsSync(path.join(projectDir, relFile))) {
+          return {
+            ok: true,
+            file: relFile,
+            line: Math.max(1, parseInt(lineMatch[1], 10)),
+            column: colMatch ? parseInt(colMatch[1], 10) : 1,
+            method: 'synctex',
+          };
+        }
+      }
+      synctexErr = 'Could not resolve SyncTeX source location for that click.';
+    } catch (err) {
+      synctexErr = err.message;
+    }
+  } else {
+    synctexErr = 'SyncTeX file (.synctex.gz) not found yet. Compile once to generate SyncTeX data.';
   }
 
-  const arg = `${Math.max(1, Math.round(page))}:${Math.round(x)}:${Math.round(y)}:${fullPdf}`;
-  const { stdout } = await execFileAsync('synctex', ['edit', '-o', arg], {
-    cwd: projectDir,
-    timeout: 8000,
-  });
-
-  const text = String(stdout || '');
-  const inputMatch = text.match(/^Input:(.+)$/m);
-  const lineMatch = text.match(/^Line:(\d+)$/m);
-  const colMatch = text.match(/^Column:(-?\d+)$/m);
-
-  if (!inputMatch || !lineMatch) {
-    throw new Error('Could not resolve SyncTeX source location for that click.');
+  // Fallback: match clicked PDF text against project .tex source files
+  if (clickedText && clickedText.trim()) {
+    const matched = fallbackFindTexLocationByText(projectDir, clickedText);
+    if (matched) return matched;
   }
 
-  const rawInput = inputMatch[1].trim();
-  const absInput = path.resolve(projectDir, rawInput);
-  const absProj = path.resolve(projectDir);
-  let relFile = path.relative(absProj, absInput).replace(/\\/g, '/');
-  if (relFile.startsWith('..')) {
-    // Handle relative ./main.tex formats
-    relFile = rawInput.replace(/\\/g, '/').replace(/^\.\//, '');
-  }
-
-  return {
-    ok: true,
-    file: relFile,
-    line: Math.max(1, parseInt(lineMatch[1], 10)),
-    column: colMatch ? parseInt(colMatch[1], 10) : 1,
-  };
+  throw new Error(synctexErr || 'Could not locate matching .tex source for that click.');
 }
 
 /**

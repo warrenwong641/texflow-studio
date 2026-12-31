@@ -900,8 +900,8 @@ app.post('/api/compiler/install-package', async (req, res) => {
 app.post('/api/synctex/edit', async (req, res) => {
   try {
     const { projectDir } = getProjectFromReq(req);
-    const { pdfFile = 'main.pdf', page = 1, x = 72, y = 72 } = req.body || {};
-    const loc = await synctexInverseJump(projectDir, { pdfFile, page, x, y });
+    const { pdfFile = 'main.pdf', page = 1, x = 72, y = 72, clickedText = '' } = req.body || {};
+    const loc = await synctexInverseJump(projectDir, { pdfFile, page, x, y, clickedText });
     res.json(loc);
   } catch (err) {
     res.status(400).json({ error: err.message });

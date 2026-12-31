@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
@@ -20,12 +20,69 @@ import { api } from '../utils/api';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+// Persists reading position & zoom per (project, pdfPath) across recompiles and tab switches
+const savedPdfViewStates = new Map();
+
 function normalizeSearchWords(str) {
   return String(str || '')
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3);
+}
+
+/**
+ * Extract the text line nearest to a clicked CSS point on a rendered PDF page
+ * (used as a smart fallback for double-click PDF -> .tex jumping if SyncTeX is unavailable).
+ */
+async function extractClickedTextAtPoint(page, viewport, pt) {
+  if (!page || !viewport || !pt) return '';
+  try {
+    const textContent = await page.getTextContent();
+    const items = (textContent?.items || []).filter(
+      (it) => it && typeof it.str === 'string' && it.str.trim().length > 0
+    );
+    if (items.length === 0) return '';
+
+    const positioned = items.map((it) => {
+      const tx = pdfjsLib.Util.transform(viewport.transform, it.transform);
+      const x = tx[4];
+      const fontH = Math.max(8, Math.hypot(tx[2], tx[3]) || Math.abs((it.height || 10) * viewport.scale) || 11);
+      const yTop = tx[5] - fontH;
+      const yMid = yTop + fontH * 0.5;
+      const w = Math.max(4, (it.width || 0) * viewport.scale);
+      return { str: it.str, x, xEnd: x + w, yMid, fontH };
+    });
+
+    // Find item closest to the clicked point (strongly weighting vertical distance)
+    let bestItem = null;
+    let bestDist = Infinity;
+    for (const item of positioned) {
+      const dx = pt.x < item.x ? item.x - pt.x : pt.x > item.xEnd ? pt.x - item.xEnd : 0;
+      const dy = Math.abs(pt.y - item.yMid);
+      const dist = dy * 2.5 + dx * 0.4;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestItem = item;
+      }
+    }
+    if (!bestItem) return '';
+
+    // Collect the entire visual line containing bestItem (within half a column / nearby X so 2-column layouts stay accurate)
+    const bandY = Math.max(8, bestItem.fontH * 0.8);
+    const sameLine = positioned
+      .filter((it) => Math.abs(it.yMid - bestItem.yMid) <= bandY && Math.abs(it.x - bestItem.x) <= viewport.width * 0.52)
+      .sort((a, b) => a.x - b.x);
+
+    return sameLine
+      .map((it) => it.str)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -113,6 +170,7 @@ async function computeTextHighlightRects(page, viewport, highlightText, sectionT
 function PdfPageCanvas({
   pdfDoc,
   pageNumber,
+  pageDim,
   scale,
   snipEnabled,
   pdfLabel,
@@ -125,10 +183,15 @@ function PdfPageCanvas({
   const canvasRef = useRef(null);
   const cardRef = useRef(null);
   const dragStartRef = useRef(null);
+  const pageObjRef = useRef(null);
   const viewportRef = useRef(null);
   const [rect, setRect] = useState(null); // { x, y, w, h } in CSS px relative to canvas
   const [dragging, setDragging] = useState(false);
   const [highlightBoxes, setHighlightBoxes] = useState([]);
+  const [jumpPulse, setJumpPulse] = useState(null); // { x, y }
+
+  const reservedW = pageDim ? Math.floor(pageDim.width * scale) : undefined;
+  const reservedH = pageDim ? Math.floor(pageDim.height * scale) : undefined;
 
   useEffect(() => {
     registerPageRef?.(pageNumber, cardRef.current);
@@ -143,6 +206,7 @@ function PdfPageCanvas({
       try {
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
+        pageObjRef.current = page;
         const viewport = page.getViewport({ scale });
         viewportRef.current = viewport;
         const canvas = canvasRef.current;
@@ -231,22 +295,46 @@ function PdfPageCanvas({
     return { x, y };
   };
 
-  const handleDoubleClick = (e) => {
+  const triggerInverseJump = async (pt) => {
     if (!isCompiledOutput || !onSynctexClick) return;
+    setJumpPulse({ x: pt.x, y: pt.y });
+    setTimeout(() => setJumpPulse(null), 650);
+
+    // Convert CSS px to SyncTeX PDF points (origin top-left)
+    let pdfX = pt.x / Math.max(0.1, scale);
+    let pdfY = pt.y / Math.max(0.1, scale);
+    const vp = viewportRef.current;
+    if (vp && typeof vp.convertToPdfPoint === 'function' && Array.isArray(vp.viewBox) && vp.viewBox.length === 4) {
+      try {
+        const [px, pyFromBottom] = vp.convertToPdfPoint(pt.x, pt.y);
+        const pageTopPt = vp.viewBox[3];
+        const pageLeftPt = vp.viewBox[0];
+        pdfX = px - pageLeftPt;
+        pdfY = pageTopPt - pyFromBottom;
+      } catch {
+        // keep scale-based coordinates
+      }
+    }
+
+    const clickedText = await extractClickedTextAtPoint(pageObjRef.current, vp, pt);
+    onSynctexClick({ page: pageNumber, x: pdfX, y: pdfY, clickedText });
+  };
+
+  const handleDoubleClick = (e) => {
+    // Only jump to .tex on double-click when Snip Mode is OFF
+    if (!isCompiledOutput || !onSynctexClick || snipEnabled) return;
     if (e.target.closest?.('.pdf-snip-actions')) return;
+    e.preventDefault();
     const pt = getRelativePoint(e);
-    // Convert CSS px back to PDF points (SyncTeX uses points from top-left)
-    const pdfX = pt.x / Math.max(0.1, scale);
-    const pdfY = pt.y / Math.max(0.1, scale);
-    onSynctexClick({ page: pageNumber, x: pdfX, y: pdfY });
+    triggerInverseJump(pt);
   };
 
   const handleMouseDown = (e) => {
-    // Ctrl+Click on Compiled PDF triggers SyncTeX inverse jump!
+    // Ctrl/Cmd+Click on Compiled PDF also triggers SyncTeX inverse jump directly
     if (isCompiledOutput && (e.ctrlKey || e.metaKey) && onSynctexClick) {
       e.preventDefault();
       const pt = getRelativePoint(e);
-      onSynctexClick({ page: pageNumber, x: pt.x / Math.max(0.1, scale), y: pt.y / Math.max(0.1, scale) });
+      triggerInverseJump(pt);
       return;
     }
 
@@ -339,8 +427,11 @@ function PdfPageCanvas({
       style={{
         position: 'relative',
         userSelect: 'none',
-        cursor: snipEnabled ? 'crosshair' : 'default',
+        cursor: snipEnabled ? 'crosshair' : isCompiledOutput ? 'pointer' : 'default',
+        minWidth: reservedW,
+        minHeight: reservedH,
       }}
+      title={isCompiledOutput && !snipEnabled ? 'Double-click anywhere to jump to the corresponding .tex code' : undefined}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
     >
@@ -362,7 +453,32 @@ function PdfPageCanvas({
         p.{pageNumber}
       </div>
 
-      <canvas ref={canvasRef} style={{ display: 'block' }} />
+      <canvas
+        ref={canvasRef}
+        style={{
+          display: 'block',
+          width: reservedW ? `${reservedW}px` : undefined,
+          height: reservedH ? `${reservedH}px` : undefined,
+        }}
+      />
+
+      {/* Brief ripple marker when double-clicking PDF -> .tex */}
+      {jumpPulse && (
+        <div
+          style={{
+            position: 'absolute',
+            left: jumpPulse.x - 14,
+            top: jumpPulse.y - 14,
+            width: 28,
+            height: 28,
+            borderRadius: '50%',
+            border: '2.5px solid #0f766e',
+            background: 'rgba(15, 118, 110, 0.22)',
+            pointerEvents: 'none',
+            zIndex: 6,
+          }}
+        />
+      )}
 
       {/* Highlight overlays from Reference Section Jump or SyncTeX Forward Jump */}
       {highlightBoxes.map((box, idx) => (
@@ -462,18 +578,83 @@ export default function PdfTab({
   onSynctexClick,
   onRefDwell,
 }) {
+  const viewKey = `${project}::${pdfPath}`;
   const scrollRef = useRef(null);
   const pageRefs = useRef(new Map());
+  const pdfDocRef = useRef(null);
+  const scaleRef = useRef(savedPdfViewStates.get(viewKey)?.scale || 0.85);
+  const pendingRestoreAnchorRef = useRef(null);
+  const isRestoringScrollRef = useRef(false);
+  const lastAppliedJumpTsRef = useRef(0);
+  const loadSeqRef = useRef(0);
+
   const [pdfDoc, setPdfDoc] = useState(null);
   const [numPages, setNumPages] = useState(0);
-  const [scale, setScale] = useState(0.85);
+  const [pageDims, setPageDims] = useState([]); // [{ width, height }] at scale=1
+  const [scale, setScale] = useState(() => savedPdfViewStates.get(viewKey)?.scale || 0.85);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [extractedMeta, setExtractedMeta] = useState(null);
   const [snipEnabled, setSnipEnabled] = useState(true);
   const [activeHighlight, setActiveHighlight] = useState(null);
   const onRefDwellRef = useRef(onRefDwell);
   onRefDwellRef.current = onRefDwell;
+
+  useEffect(() => {
+    scaleRef.current = scale;
+    const prev = savedPdfViewStates.get(viewKey);
+    if (prev) {
+      savedPdfViewStates.set(viewKey, { ...prev, scale });
+    }
+  }, [scale, viewKey]);
+
+  // Capture current reading position (page + fractional offset inside page + scroll ratio)
+  const captureScrollAnchor = useCallback(() => {
+    const container = scrollRef.current;
+    if (!container) return savedPdfViewStates.get(viewKey) || null;
+    if (container.scrollHeight <= 0) return savedPdfViewStates.get(viewKey) || null;
+
+    const scrollTop = container.scrollTop;
+    const scrollLeft = container.scrollLeft;
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const scrollRatio = maxScroll > 0 ? scrollTop / maxScroll : 0;
+
+    // Anchor at the top reading edge (a small margin below container top)
+    const probeY = scrollTop + Math.min(48, container.clientHeight * 0.12);
+    let anchorPage = 1;
+    let pageFraction = 0;
+
+    const entries = Array.from(pageRefs.current.entries()).sort((a, b) => a[0] - b[0]);
+    for (const [pNum, el] of entries) {
+      if (!el) continue;
+      const top = el.offsetTop;
+      const height = Math.max(1, el.offsetHeight);
+      if (probeY >= top - 14) {
+        anchorPage = pNum;
+        pageFraction = Math.max(0, Math.min(1, (scrollTop - top) / height));
+      } else {
+        break;
+      }
+    }
+
+    const anchor = {
+      page: anchorPage,
+      pageFraction,
+      scrollTop,
+      scrollLeft,
+      scrollRatio,
+      scale: scaleRef.current,
+      updatedAt: Date.now(),
+    };
+    savedPdfViewStates.set(viewKey, anchor);
+    return anchor;
+  }, [viewKey]);
+
+  const handleScroll = useCallback(() => {
+    if (isRestoringScrollRef.current || !pdfDocRef.current) return;
+    captureScrollAnchor();
+  }, [captureScrollAnchor]);
 
   // Passive dwell signal: if user spends >= 15s viewing a Reference PDF tab, emit once per open
   useEffect(() => {
@@ -491,8 +672,8 @@ export default function PdfTab({
     else pageRefs.current.delete(pageNum);
   }).current;
 
-  const fitToWidth = async (docOverride = null) => {
-    const doc = docOverride || pdfDoc;
+  const fitToWidth = useCallback(async (docOverride = null) => {
+    const doc = docOverride || pdfDocRef.current;
     const container = scrollRef.current;
     if (!doc || !container) return;
     try {
@@ -504,33 +685,94 @@ export default function PdfTab({
     } catch {
       // ignore
     }
-  };
+  }, []);
 
-  const loadPdf = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const url = api.pdfUrl(project, pdfPath, `${refreshVersion}-${Date.now()}`);
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new Error(isCompiledOutput ? 'Not compiled yet. Press Compile to generate the PDF.' : `Could not load ${pdfPath}`);
+  const loadPdf = useCallback(
+    async ({ preserveScroll = true } = {}) => {
+      const seq = ++loadSeqRef.current;
+      const hadDoc = Boolean(pdfDocRef.current);
+      const savedBefore = preserveScroll
+        ? hadDoc
+          ? captureScrollAnchor()
+          : savedPdfViewStates.get(viewKey) || null
+        : null;
+
+      if (hadDoc) {
+        // Keep existing pages mounted during recompile to prevent scrollTop reset & flicker
+        setRefreshing(true);
+      } else {
+        setLoading(true);
       }
-      const buf = await res.arrayBuffer();
-      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
-      setPdfDoc(doc);
-      setNumPages(doc.numPages);
-      fitToWidth(doc);
-    } catch (err) {
-      setPdfDoc(null);
-      setNumPages(0);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+      setError(null);
+
+      try {
+        const url = api.pdfUrl(project, pdfPath, `${refreshVersion}-${Date.now()}`);
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(
+            isCompiledOutput ? 'Not compiled yet. Press Compile to generate the PDF.' : `Could not load ${pdfPath}`
+          );
+        }
+        const buf = await res.arrayBuffer();
+        if (seq !== loadSeqRef.current) return;
+
+        const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+        if (seq !== loadSeqRef.current) {
+          try {
+            doc.destroy();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        // Pre-compute exact unscaled page dimensions so every page card reserves its exact height immediately
+        const dims = [];
+        for (let p = 1; p <= doc.numPages; p++) {
+          try {
+            const pg = await doc.getPage(p);
+            const vp = pg.getViewport({ scale: 1 });
+            dims.push({ width: vp.width, height: vp.height });
+          } catch {
+            dims.push({ width: 595, height: 842 });
+          }
+        }
+        if (seq !== loadSeqRef.current) return;
+
+        if (savedBefore && (savedBefore.scrollTop > 0 || savedBefore.page > 1)) {
+          pendingRestoreAnchorRef.current = savedBefore;
+        }
+
+        pdfDocRef.current = doc;
+        setPageDims(dims);
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+
+        // Preserve user's zoom scale on recompile/remount; only auto-fit on very first load
+        if (!hadDoc && !savedBefore?.scale) {
+          fitToWidth(doc);
+        }
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        if (!hadDoc) {
+          pdfDocRef.current = null;
+          setPdfDoc(null);
+          setNumPages(0);
+          setPageDims([]);
+        }
+        setError(err.message);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [project, pdfPath, refreshVersion, isCompiledOutput, viewKey, captureScrollAnchor, fitToWidth]
+  );
 
   useEffect(() => {
-    loadPdf();
+    loadPdf({ preserveScroll: true });
     if (!isCompiledOutput && pdfPath) {
       api
         .extractPdfText(project, pdfPath)
@@ -539,9 +781,57 @@ export default function PdfTab({
     }
   }, [project, pdfPath, refreshVersion]);
 
-  // Auto-scroll to exact page (or search all pages when pageNumber is omitted) & apply highlight
+  // Restore exact reading position immediately after recompiled PDF pages lay out
+  useLayoutEffect(() => {
+    const anchor = pendingRestoreAnchorRef.current;
+    const container = scrollRef.current;
+    if (!anchor || !container || !pdfDoc || numPages <= 0) return;
+
+    pendingRestoreAnchorRef.current = null;
+    isRestoringScrollRef.current = true;
+
+    const applyRestore = () => {
+      const c = scrollRef.current;
+      if (!c) return;
+      const targetPage = Math.max(1, Math.min(anchor.page || 1, numPages));
+      const pageEl = pageRefs.current.get(targetPage);
+      const maxScroll = Math.max(0, c.scrollHeight - c.clientHeight);
+      let targetTop = anchor.scrollTop || 0;
+
+      if (pageEl && pageEl.offsetHeight > 0) {
+        targetTop = pageEl.offsetTop + (anchor.pageFraction || 0) * pageEl.offsetHeight;
+      } else if (maxScroll > 0 && typeof anchor.scrollRatio === 'number') {
+        targetTop = anchor.scrollRatio * maxScroll;
+      }
+
+      c.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
+      if (typeof anchor.scrollLeft === 'number') {
+        c.scrollLeft = Math.max(0, anchor.scrollLeft);
+      }
+    };
+
+    applyRestore();
+    const raf1 = requestAnimationFrame(() => {
+      applyRestore();
+      requestAnimationFrame(() => {
+        isRestoringScrollRef.current = false;
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      isRestoringScrollRef.current = false;
+    };
+  }, [pdfDoc, numPages, pageDims]);
+
+  // Auto-scroll to exact page ONLY when a brand-new pdfJumpTarget arrives (never re-hijack scroll on recompile!)
   useEffect(() => {
     if (!pdfJumpTarget || pdfJumpTarget.pdfPath !== pdfPath || !pdfDoc) return;
+    if (pdfJumpTarget.ts && pdfJumpTarget.ts === lastAppliedJumpTsRef.current) return;
+    lastAppliedJumpTsRef.current = pdfJumpTarget.ts || Date.now();
+    // Explicit forward jump takes priority over scroll restoration
+    pendingRestoreAnchorRef.current = null;
+
     let cancelled = false;
 
     const applyJump = async () => {
@@ -600,7 +890,10 @@ export default function PdfTab({
       <div className="pdf-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
           {isCompiledOutput ? (
-            <span className="badge badge-accent" title="Double-click or Ctrl+Click any line in the compiled PDF to jump to the .tex source">
+            <span
+              className="badge badge-accent"
+              title="Turn Snip OFF and double-click (or Ctrl+Click anytime) on any line to jump to the .tex source"
+            >
               Compiled PDF
             </span>
           ) : (
@@ -614,6 +907,20 @@ export default function PdfTab({
           {numPages > 0 && (
             <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
               {numPages} {numPages === 1 ? 'page' : 'pages'}
+            </span>
+          )}
+          {refreshing && (
+            <span className="badge badge-accent" style={{ fontSize: 10.5 }}>
+              Updating...
+            </span>
+          )}
+          {isCompiledOutput && !snipEnabled && (
+            <span
+              className="badge"
+              style={{ fontSize: 10.5, color: 'var(--accent)', borderColor: 'var(--accent-soft)' }}
+              title="Snip mode is off: double-click anywhere on the PDF to jump to the matching .tex code"
+            >
+              <Crosshair size={10} /> Double-click → .tex
             </span>
           )}
           {numPages > 0 && (
@@ -644,7 +951,11 @@ export default function PdfTab({
           <button
             type="button"
             className={`btn btn-sm ${snipEnabled ? 'btn-soft' : ''}`}
-            title="Drag a rectangle anywhere on a PDF page to capture it as a visual input for Gemini AI"
+            title={
+              snipEnabled
+                ? 'Snip Mode ON: drag a rectangle to capture visual input for Gemini (turn OFF to double-click PDF → .tex)'
+                : 'Snip Mode OFF: double-click on Compiled PDF to jump to .tex source (click to re-enable visual snipping)'
+            }
             onClick={() => setSnipEnabled((v) => !v)}
           >
             <Crop size={12} /> {snipEnabled ? 'Snip: ON' : 'Snip: OFF'}
@@ -671,8 +982,13 @@ export default function PdfTab({
           <button type="button" className="btn btn-sm" title="Fit page width" onClick={() => fitToWidth()}>
             Fit
           </button>
-          <button type="button" className="btn btn-sm btn-icon" title="Reload PDF" onClick={loadPdf}>
-            <RefreshCw size={12} />
+          <button
+            type="button"
+            className="btn btn-sm btn-icon"
+            title="Reload PDF"
+            onClick={() => loadPdf({ preserveScroll: true })}
+          >
+            <RefreshCw size={12} className={refreshing ? 'spin' : ''} />
           </button>
           <a
             className="btn btn-sm"
@@ -685,14 +1001,14 @@ export default function PdfTab({
         </div>
       </div>
 
-      <div ref={scrollRef} className="pdf-scroll">
-        {loading && (
+      <div ref={scrollRef} className="pdf-scroll" onScroll={handleScroll}>
+        {loading && !pdfDoc && (
           <div style={{ padding: 36, color: 'var(--text-muted)', fontSize: 13 }}>
             Rendering PDF pages...
           </div>
         )}
 
-        {!loading && error && (
+        {!loading && !pdfDoc && error && (
           <div
             style={{
               maxWidth: 400,
@@ -714,13 +1030,13 @@ export default function PdfTab({
           </div>
         )}
 
-        {!loading &&
-          pdfDoc &&
+        {pdfDoc &&
           Array.from({ length: numPages }, (_, i) => (
             <PdfPageCanvas
               key={i + 1}
               pdfDoc={pdfDoc}
               pageNumber={i + 1}
+              pageDim={pageDims[i] || null}
               scale={scale}
               snipEnabled={snipEnabled}
               pdfLabel={displayPdfName}

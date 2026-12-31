@@ -329,12 +329,12 @@ export async function compileProject(projectDir, options = {}, onStream) {
 
   const runSinglePass = async () => {
     if (chosenEngine === 'tectonic') {
-      emit(`\n$ tectonic --keep-logs "${mainFile}"\n`);
-      return runProcess('tectonic', ['--keep-logs', mainFile], projectDir, emit);
+      emit(`\n$ tectonic --keep-logs --synctex "${mainFile}"\n`);
+      return runProcess('tectonic', ['--keep-logs', '--synctex', mainFile], projectDir, emit);
     }
     if (chosenEngine === 'latexmk') {
-      emit(`\n$ latexmk -pdf -interaction=nonstopmode -file-line-error "${mainFile}"\n`);
-      return runProcess('latexmk', ['-pdf', '-interaction=nonstopmode', '-file-line-error', mainFile], projectDir, emit);
+      emit(`\n$ latexmk -pdf -interaction=nonstopmode -file-line-error -synctex=1 "${mainFile}"\n`);
+      return runProcess('latexmk', ['-pdf', '-interaction=nonstopmode', '-file-line-error', '-synctex=1', mainFile], projectDir, emit);
     }
     const args = ['-interaction=nonstopmode', '-file-line-error', '-synctex=1', mainFile];
     emit(`\n$ ${chosenEngine} ${args.join(' ')}\n`);

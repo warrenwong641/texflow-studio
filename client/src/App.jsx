@@ -1403,14 +1403,16 @@ export default function App() {
     setJumpTarget({ file, line, ts: Date.now() });
   };
 
-  // SyncTeX Inverse Jump: double-click / Ctrl+Click Compiled PDF -> exact .tex line
-  const handleSynctexInverse = useCallback(async ({ page, x, y }) => {
+  // SyncTeX Inverse Jump: double-click (with Snip OFF) or Ctrl+Click Compiled PDF -> exact .tex line
+  const handleSynctexInverse = useCallback(async ({ page, x, y, clickedText = '' }) => {
     try {
-      const res = await api.synctexEdit(projectRef.current, { pdfFile: 'main.pdf', page, x, y });
+      const res = await api.synctexEdit(projectRef.current, { pdfFile: 'main.pdf', page, x, y, clickedText });
       if (res?.file && res?.line) {
+        setWorkspaceMode('edit');
         await openTexFile(res.file);
         setJumpTarget({ file: res.file, line: res.line, ts: Date.now() });
-        notify(`SyncTeX: jumped to ${res.file}:L${res.line}`, 'info');
+        const suffix = res.method === 'text-fallback' ? ' (text match)' : '';
+        notify(`Jumped to ${res.file}:L${res.line}${suffix}`, 'info');
       }
     } catch (err) {
       notify(err.message, 'info');
@@ -2298,6 +2300,7 @@ export default function App() {
             outlineSyncPayload={outlineSyncPayload?.projectId === project ? outlineSyncPayload : null}
             onCompile={handleCompile}
             onAddAiSnip={handleAddAiSnip}
+            onSynctexClick={handleSynctexInverse}
             onOpenConferenceSettings={() => setConfSettingsOpen(true)}
             onCancelToEdit={() => setDiscardOutlineConfirmOpen(true)}
             onOutlineRewrittenInPlace={(res) => {
