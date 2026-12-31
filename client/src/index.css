@@ -719,21 +719,33 @@ html, body, #root {
   color: var(--text-secondary);
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  max-height: 76px;
+  overflow-y: auto;
 }
 
 .cm-host {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .cm-host .cm-editor {
   height: 100%;
+  max-height: 100%;
+  flex: 1;
+  min-height: 0;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.6;
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+
+.cm-host .cm-scroller {
+  overflow: auto !important;
 }
 
 .cm-host .cm-gutters {

@@ -509,6 +509,17 @@ export default function TexEditorTab({
     const targetLine = Math.max(1, Math.min(jumpTarget.line || 1, view.state.doc.lines));
     const info = view.state.doc.line(targetLine);
     const jumpDeco = Decoration.set([Decoration.line({ class: 'cm-jump-line' }).range(info.from)]);
+
+    // Reset any accidental ancestor scroll before moving caret + centering inside .cm-scroller
+    const resetAncestors = () => {
+      let el = hostRef.current;
+      while (el && el !== document.body) {
+        if (el.scrollTop !== 0 && !el.classList.contains('cm-scroller')) el.scrollTop = 0;
+        if (el.scrollLeft !== 0 && !el.classList.contains('cm-scroller')) el.scrollLeft = 0;
+        el = el.parentElement;
+      }
+    };
+
     view.dispatch({
       selection: { anchor: info.from },
       effects: [
@@ -516,7 +527,18 @@ export default function TexEditorTab({
         EditorView.scrollIntoView(info.from, { y: 'center' }),
       ],
     });
-    view.focus();
+    try {
+      view.contentDOM.focus({ preventScroll: true });
+    } catch {
+      view.focus();
+    }
+    requestAnimationFrame(() => {
+      resetAncestors();
+      if (viewRef.current === view) {
+        const clampedPos = Math.min(info.from, view.state.doc.length);
+        view.dispatch({ effects: EditorView.scrollIntoView(clampedPos, { y: 'center' }) });
+      }
+    });
     onClearJump?.();
 
     if (jumpClearTimerRef.current) clearTimeout(jumpClearTimerRef.current);
