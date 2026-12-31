@@ -923,14 +923,6 @@ export default function PdfTab({
               <Crosshair size={10} /> Double-click → .tex
             </span>
           )}
-          {numPages > 0 && (
-            <span
-              className="badge badge-success"
-              title="The full native PDF file of this open tab is passed directly to Gemini (equations, figures, tables & text)"
-            >
-              <Sparkles size={10} /> Native PDF in AI Context
-            </span>
-          )}
           {activeHighlight && (
             <span className="badge badge-warning" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <Crosshair size={10} /> p.{activeHighlight.pageNumber}

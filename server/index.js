@@ -63,6 +63,16 @@ import {
   exportHistory,
 } from './services/historyService.js';
 import {
+  getGitSyncStatus,
+  configureGitSyncRemote,
+  switchOrCreateCollaboratorBranch,
+  syncProjectGit,
+  getPullRequestDiff,
+  createPullRequest,
+  mergePullRequest,
+  closePullRequest,
+} from './services/gitSyncService.js';
+import {
   getPublicAiSettings,
   saveAiSettings,
   getPiBridgeStatus,
@@ -1249,6 +1259,94 @@ app.post('/api/collab/tunnel/start', async (_req, res) => {
 app.post('/api/collab/tunnel/stop', (_req, res) => {
   const status = collab.stopTunnel();
   res.json({ tunnel: status });
+});
+
+// ---------- GitHub-Style Collaborator Branch & Pull Request Sync ----------
+app.get('/api/git/status', async (req, res) => {
+  try {
+    const { projectDir } = getProjectFromReq(req);
+    const status = await getGitSyncStatus(projectDir);
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/remote', async (req, res) => {
+  try {
+    const { projectDir } = getProjectFromReq(req);
+    const result = await configureGitSyncRemote(projectDir, req.body || {});
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/branch', async (req, res) => {
+  try {
+    const { projectId, projectDir } = getProjectFromReq(req);
+    const result = await switchOrCreateCollaboratorBranch(projectDir, req.body || {});
+    collab.broadcast({ type: 'tree-changed', projectId, branch: result.branch });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/sync', async (req, res) => {
+  try {
+    const { projectId, projectDir } = getProjectFromReq(req);
+    const result = await syncProjectGit(projectDir, req.body || {});
+    if (result.filesChanged) {
+      collab.broadcast({ type: 'tree-changed', projectId });
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/git/pr/diff', async (req, res) => {
+  try {
+    const { projectDir } = getProjectFromReq(req);
+    const headBranch = String(req.query.headBranch || '');
+    const baseBranch = String(req.query.baseBranch || 'main');
+    const diff = await getPullRequestDiff(projectDir, { headBranch, baseBranch });
+    res.json({ ok: true, ...diff });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/pr', async (req, res) => {
+  try {
+    const { projectDir } = getProjectFromReq(req);
+    const result = await createPullRequest(projectDir, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/pr/merge', async (req, res) => {
+  try {
+    const { projectId, projectDir } = getProjectFromReq(req);
+    const result = await mergePullRequest(projectDir, req.body || {});
+    collab.broadcast({ type: 'tree-changed', projectId, branch: result.branch });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/pr/close', async (req, res) => {
+  try {
+    const { projectDir } = getProjectFromReq(req);
+    const result = await closePullRequest(projectDir, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // ---------- WebSocket Real-Time Collaboration ----------

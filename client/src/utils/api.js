@@ -190,4 +190,23 @@ export const api = {
   revokeInvite: (token) => request(`/api/collab/invites/${encodeURIComponent(token)}`, { method: 'DELETE' }),
   startTunnel: () => request('/api/collab/tunnel/start', { method: 'POST' }),
   stopTunnel: () => request('/api/collab/tunnel/stop', { method: 'POST' }),
+
+  getGitSyncStatus: (project) =>
+    request(`/api/git/status?project=${encodeURIComponent(project)}`),
+  configureGitRemote: (project, payload) =>
+    request('/api/git/remote', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
+  switchGitBranch: (project, payload) =>
+    request('/api/git/branch', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
+  syncGit: (project, payload) =>
+    request('/api/git/sync', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
+  getGitPrDiff: (project, headBranch, baseBranch = 'main') =>
+    request(
+      `/api/git/pr/diff?project=${encodeURIComponent(project)}&headBranch=${encodeURIComponent(headBranch)}&baseBranch=${encodeURIComponent(baseBranch)}`
+    ),
+  createGitPr: (project, payload) =>
+    request('/api/git/pr', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
+  mergeGitPr: (project, payload) =>
+    request('/api/git/pr/merge', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
+  closeGitPr: (project, payload) =>
+    request('/api/git/pr/close', { method: 'POST', body: JSON.stringify({ project, ...payload }) }),
 };

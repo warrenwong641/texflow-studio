@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   Layers,
   Settings,
+  GitBranch,
 } from 'lucide-react';
 import { api } from './utils/api';
 import {
@@ -46,6 +47,7 @@ import GrammarPanel from './components/GrammarPanel';
 import OutlineWorkspace from './components/OutlineWorkspace';
 import { InviteModal, AiSettingsModal } from './components/Modals';
 import { NewProjectModal, ConferenceSettingsModal } from './components/ProjectModals';
+import GitSyncModal from './components/GitSyncModal';
 
 function FileTreeNode({ node, depth = 0, activePath, onOpenFile, onOpenPdf, onDelete }) {
   const [expanded, setExpanded] = useState(true);
@@ -314,6 +316,8 @@ export default function App() {
   const [userName, setUserName] = useState(() => localStorage.getItem('texflow-author') || 'Local Author');
   const [collaborators, setCollaborators] = useState([]);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [gitSyncOpen, setGitSyncOpen] = useState(false);
+  const [gitSyncStatus, setGitSyncStatus] = useState(null);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
 
@@ -358,6 +362,13 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
   }, []);
+
+  useEffect(() => {
+    api
+      .getGitSyncStatus(project)
+      .then((s) => setGitSyncStatus(s))
+      .catch(() => setGitSyncStatus(null));
+  }, [project]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -1860,6 +1871,24 @@ export default function App() {
             </div>
           )}
 
+          <button
+            id="btn-git-sync"
+            type="button"
+            className="btn"
+            onClick={() => setGitSyncOpen(true)}
+            title="GitHub-style Branch & Pull Request Sync (each collaborator works on their own branch and opens PRs to main)"
+          >
+            <GitBranch size={13} style={{ color: 'var(--accent)' }} />
+            <span className="mono" style={{ fontSize: 11.5 }}>
+              {gitSyncStatus?.currentBranch || 'main'}
+            </span>
+            {(gitSyncStatus?.pullRequests || []).filter((p) => p.state === 'open').length > 0 && (
+              <span className="badge badge-accent" style={{ fontSize: 10, padding: '0 5px', lineHeight: '15px' }}>
+                {(gitSyncStatus?.pullRequests || []).filter((p) => p.state === 'open').length} PR
+              </span>
+            )}
+          </button>
+
           <button id="btn-invite" type="button" className="btn" onClick={() => setInviteOpen(true)}>
             <Users size={13} /> Invite
           </button>
@@ -2398,6 +2427,21 @@ export default function App() {
       </div>
 
       {/* Modals */}
+      <GitSyncModal
+        open={gitSyncOpen}
+        onClose={() => setGitSyncOpen(false)}
+        project={project}
+        userName={userName}
+        setUserName={setUserName}
+        onStatusUpdated={(s) => setGitSyncStatus(s)}
+        onFilesChanged={() => {
+          loadProjectData(project);
+          setHistoryRefresh((v) => v + 1);
+          setPdfRefreshVersion((v) => v + 1);
+        }}
+        onNotify={notify}
+      />
+
       <InviteModal
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}

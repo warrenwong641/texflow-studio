@@ -20,6 +20,10 @@ const GIT_IGNORE_CONTENT = `*.aux
 *.vrb
 main.pdf
 .texflow/tmp/
+.texflow/git-sync.json
+.texflow/history-meta.json
+.texflow/prs.json
+.texflow/outline-snapshots/
 `;
 
 function getMetaPath(projectDir) {
