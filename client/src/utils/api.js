@@ -185,12 +185,6 @@ export const api = {
   parseHandoff: (rawText) =>
     request('/api/ai/parse-handoff', { method: 'POST', body: JSON.stringify({ rawText }) }),
 
-  getCollabInfo: () => request('/api/collab/info'),
-  createInvite: (payload) => request('/api/collab/invites', { method: 'POST', body: JSON.stringify(payload) }),
-  revokeInvite: (token) => request(`/api/collab/invites/${encodeURIComponent(token)}`, { method: 'DELETE' }),
-  startTunnel: () => request('/api/collab/tunnel/start', { method: 'POST' }),
-  stopTunnel: () => request('/api/collab/tunnel/stop', { method: 'POST' }),
-
   getGitSyncStatus: (project) =>
     request(`/api/git/status?project=${encodeURIComponent(project)}`),
   configureGitRemote: (project, payload) =>

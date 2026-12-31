@@ -1244,37 +1244,6 @@ app.post('/api/ai/parse-handoff', (req, res) => {
   }
 });
 
-// ---------- Collaboration, Invites & Tunnel ----------
-app.get('/api/collab/info', async (_req, res) => {
-  res.json({
-    port: PORT,
-    lanAddresses: collab.getLanAddresses(),
-    collaborators: collab.getCollaborators(),
-    invites: collab.listInvites(),
-    tunnel: collab.getTunnelStatus(),
-    tunnelTools: await collab.detectTunnelTools(),
-  });
-});
-
-app.post('/api/collab/invites', (req, res) => {
-  const invite = collab.createInvite(req.body || {});
-  res.json({ invite });
-});
-
-app.delete('/api/collab/invites/:token', (req, res) => {
-  res.json({ ok: collab.revokeInvite(req.params.token) });
-});
-
-app.post('/api/collab/tunnel/start', async (_req, res) => {
-  const status = await collab.startTunnel(PORT);
-  res.json({ tunnel: status });
-});
-
-app.post('/api/collab/tunnel/stop', (_req, res) => {
-  const status = collab.stopTunnel();
-  res.json({ tunnel: status });
-});
-
 // ---------- GitHub-Style Collaborator Branch & Pull Request Sync ----------
 app.get('/api/git/status', async (req, res) => {
   try {
@@ -1363,13 +1332,12 @@ app.post('/api/git/pr/close', async (req, res) => {
   }
 });
 
-// ---------- WebSocket Real-Time Collaboration ----------
+// ---------- WebSocket Live Updates & Streaming Logs ----------
 wss.on('connection', (ws, req) => {
   const urlObj = new URL(req.url, `http://localhost:${PORT}`);
-  const inviteToken = urlObj.searchParams.get('invite') || '';
   const name = urlObj.searchParams.get('name') || '';
 
-  const clientInfo = collab.registerClient(ws, { name, inviteToken });
+  const clientInfo = collab.registerClient(ws, { name });
   ws.send(JSON.stringify({ type: 'welcome', me: clientInfo, collaborators: collab.getCollaborators() }));
 
   ws.on('message', (raw) => {

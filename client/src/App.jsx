@@ -3,7 +3,6 @@ import {
   Play,
   History,
   SpellCheck,
-  Users,
   Download,
   Sparkles,
   Sun,
@@ -45,7 +44,7 @@ import AiChatTab from './components/AiChatTab';
 import RefSnippetsTab from './components/RefSnippetsTab';
 import GrammarPanel from './components/GrammarPanel';
 import OutlineWorkspace from './components/OutlineWorkspace';
-import { InviteModal, AiSettingsModal } from './components/Modals';
+import { AiSettingsModal } from './components/Modals';
 import { NewProjectModal, ConferenceSettingsModal } from './components/ProjectModals';
 import GitSyncModal from './components/GitSyncModal';
 
@@ -312,10 +311,8 @@ export default function App() {
   const [grammarAutoInfo, setGrammarAutoInfo] = useState(null);
   const [grammarHandoff, setGrammarHandoff] = useState('');
 
-  // Collaboration & Modals
+  // Sync & Modals
   const [userName, setUserName] = useState(() => localStorage.getItem('texflow-author') || 'Local Author');
-  const [collaborators, setCollaborators] = useState([]);
-  const [inviteOpen, setInviteOpen] = useState(false);
   const [gitSyncOpen, setGitSyncOpen] = useState(false);
   const [gitSyncStatus, setGitSyncStatus] = useState(null);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
@@ -508,23 +505,17 @@ export default function App() {
     loadProjectData(project);
   }, [project, loadProjectData]);
 
-  // WebSocket live collaboration & streaming compiler logs
+  // WebSocket live updates & streaming compiler logs
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const invite = params.get('invite') || '';
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws?name=${encodeURIComponent(userName)}${
-      invite ? `&invite=${encodeURIComponent(invite)}` : ''
-    }`;
+    const wsUrl = `${proto}//${window.location.host}/ws?name=${encodeURIComponent(userName)}`;
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'welcome' || msg.type === 'presence') {
-          setCollaborators(msg.collaborators || []);
-        } else if (msg.type === 'live-edit' && msg.path && msg.projectId === project) {
+        if (msg.type === 'live-edit' && msg.path && msg.projectId === project) {
           setFileContents((prev) => ({ ...prev, [msg.path]: msg.content }));
         } else if (msg.type === 'file-updated' && msg.path && msg.projectId === project) {
           setFileContents((prev) => ({ ...prev, [msg.path]: msg.content }));
@@ -1876,16 +1867,6 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
-          {collaborators.length > 0 && (
-            <div className="avatar-stack" title={`${collaborators.length} active collaborator(s)`}>
-              {collaborators.slice(0, 4).map((c) => (
-                <div key={c.id} className="avatar-dot" style={{ background: c.color }}>
-                  {c.name.slice(0, 2).toUpperCase()}
-                </div>
-              ))}
-            </div>
-          )}
-
           <button
             id="btn-git-sync"
             type="button"
@@ -1902,10 +1883,6 @@ export default function App() {
                 {(gitSyncStatus?.pullRequests || []).filter((p) => p.state === 'open').length} PR
               </span>
             )}
-          </button>
-
-          <button id="btn-invite" type="button" className="btn" onClick={() => setInviteOpen(true)}>
-            <Users size={13} /> Invite
           </button>
 
           <a
@@ -2454,14 +2431,6 @@ export default function App() {
           setHistoryRefresh((v) => v + 1);
           setPdfRefreshVersion((v) => v + 1);
         }}
-        onNotify={notify}
-      />
-
-      <InviteModal
-        open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
-        userName={userName}
-        setUserName={setUserName}
         onNotify={notify}
       />
 
