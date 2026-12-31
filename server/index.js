@@ -925,8 +925,22 @@ app.post('/api/synctex/edit', async (req, res) => {
 app.post('/api/synctex/view', async (req, res) => {
   try {
     const { projectDir } = getProjectFromReq(req);
-    const { texFile = 'main.tex', line = 1, column = 1, pdfFile = 'main.pdf' } = req.body || {};
-    const loc = await synctexForwardJump(projectDir, { texFile, line, column, pdfFile });
+    const {
+      texFile = 'main.tex',
+      line = 1,
+      column = 1,
+      pdfFile = 'main.pdf',
+      texText = '',
+      paragraphText = '',
+    } = req.body || {};
+    const loc = await synctexForwardJump(projectDir, {
+      texFile,
+      line,
+      column,
+      pdfFile,
+      texText,
+      paragraphText,
+    });
     res.json(loc);
   } catch (err) {
     res.status(400).json({ error: err.message });

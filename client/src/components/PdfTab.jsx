@@ -868,13 +868,24 @@ export default function PdfTab({
       const finalPage = targetPage || 1;
       setActiveHighlight({ ...pdfJumpTarget, pageNumber: finalPage });
 
+      // Smoothly scroll ONLY the .pdf-scroll container directly to the exact SyncTeX Y position (or page top)
+      // without calling el.scrollIntoView() (which would fight exact line scrolling or shift parent panes)
       setTimeout(() => {
         if (cancelled) return;
+        const container = scrollRef.current;
         const el = pageRefs.current.get(finalPage);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (container && el) {
+          const box = pdfJumpTarget.synctexBox;
+          const offsetInsidePage = box && typeof box.y === 'number'
+            ? Math.max(0, (box.y - (box.height || 16)) * scale)
+            : 0;
+          const desiredTop =
+            box && typeof box.y === 'number'
+              ? Math.max(0, el.offsetTop + offsetInsidePage - container.clientHeight * 0.28)
+              : Math.max(0, el.offsetTop - 12);
+          container.scrollTo({ top: desiredTop, behavior: 'smooth' });
         }
-      }, 100);
+      }, 60);
     };
 
     applyJump();

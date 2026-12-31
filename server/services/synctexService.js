@@ -226,44 +226,143 @@ export async function synctexInverseJump(projectDir, { pdfFile = 'main.pdf', pag
 }
 
 /**
- * Forward SyncTeX: .tex (file, line) -> exact PDF page & bounding box (x, y, width, height in PDF points).
+ * Fallback Forward Jump: match current .tex line/selection/paragraph content directly
+ * against every page of the compiled PDF via `pdftotext` (works even without .synctex.gz
+ * or when .tex has been edited since the last compile!).
  */
-export async function synctexForwardJump(projectDir, { texFile = 'main.tex', line = 1, column = 1, pdfFile = 'main.pdf' }) {
+async function fallbackFindPdfPageByTexText(projectDir, pdfFile = 'main.pdf', texText = '', paragraphText = '') {
+  const fullPdf = resolveSafePath(projectDir, pdfFile);
+  if (!fs.existsSync(fullPdf)) return null;
+
+  const primaryNorm = normalizeTexForMatch(texText);
+  const paraNorm = normalizeTexForMatch(paragraphText);
+  const primaryWords = primaryNorm.split(/\s+/).filter((w) => w.length >= 3);
+  const paraWords = paraNorm.split(/\s+/).filter((w) => w.length >= 3);
+  const queryWords = primaryWords.length >= 3 ? primaryWords : paraWords;
+  if (queryWords.length === 0) return null;
+
+  let stdout = '';
+  try {
+    const res = await execFileAsync('pdftotext', ['-enc', 'UTF-8', fullPdf, '-'], {
+      maxBuffer: 20 * 1024 * 1024,
+      timeout: 12000,
+    });
+    stdout = res.stdout || '';
+  } catch {
+    return null;
+  }
+
+  const rawPages = String(stdout).split('\f');
+  const primarySet = new Set(primaryWords);
+  const querySet = new Set(queryWords);
+  const exactNeedle = primaryNorm.length >= 12 ? primaryNorm.slice(0, 48) : paraNorm.slice(0, 48);
+
+  let best = null;
+  for (let i = 0; i < rawPages.length; i++) {
+    const pageText = rawPages[i];
+    if (!pageText || !pageText.trim()) continue;
+    const pageNorm = normalizeTexForMatch(pageText);
+    if (!pageNorm) continue;
+    const pageWords = new Set(pageNorm.split(/\s+/).filter((w) => w.length >= 3));
+
+    let hits = 0;
+    for (const w of querySet) {
+      if (pageWords.has(w)) hits++;
+    }
+    let primaryHits = 0;
+    for (const w of primarySet) {
+      if (pageWords.has(w)) primaryHits++;
+    }
+    if (hits === 0) continue;
+
+    const exactBonus = exactNeedle.length >= 12 && pageNorm.includes(exactNeedle) ? 10 : 0;
+    const score =
+      primaryHits * 1.6 +
+      hits * 0.9 +
+      (hits / Math.max(1, querySet.size)) * 3.0 +
+      exactBonus;
+
+    if (!best || score > best.score) {
+      best = { page: i + 1, score, hits };
+    }
+  }
+
+  if (!best || best.hits < Math.min(2, querySet.size)) return null;
+
+  // Build a crisp plain-text anchor for canvas highlighting on that page
+  const cleanHighlight = (primaryNorm.length >= 8 ? primaryNorm : paraNorm).slice(0, 140);
+  return {
+    ok: true,
+    page: best.page,
+    box: null,
+    highlightText: cleanHighlight,
+    method: 'text-fallback',
+  };
+}
+
+/**
+ * Forward SyncTeX + Content Fallback:
+ * .tex (file, line, current text/paragraph) -> exact PDF page, bounding box, and highlight anchor.
+ */
+export async function synctexForwardJump(
+  projectDir,
+  { texFile = 'main.tex', line = 1, column = 1, pdfFile = 'main.pdf', texText = '', paragraphText = '' }
+) {
   const fullTex = resolveSafePath(projectDir, texFile);
   const fullPdf = resolveSafePath(projectDir, pdfFile);
   if (!fs.existsSync(fullPdf)) {
-    throw new Error(`Compiled PDF not found: ${pdfFile}`);
+    throw new Error(`Compiled PDF not found: ${pdfFile}. Compile once first.`);
   }
+
+  const cleanHighlight = normalizeTexForMatch(texText || paragraphText).slice(0, 140);
   const synctexGz = fullPdf.replace(/\.pdf$/i, '.synctex.gz');
-  if (!fs.existsSync(synctexGz)) {
-    throw new Error('SyncTeX file (.synctex.gz) not found yet. Compile once to generate SyncTeX data.');
+
+  let synctexErr = null;
+  if (fs.existsSync(synctexGz)) {
+    // Try both absolute path and project-relative path (handles Windows TeX Live path formatting differences)
+    const candidates = [fullTex, texFile.replace(/\\/g, '/'), `./${texFile.replace(/\\/g, '/').replace(/^\.\//, '')}`];
+    for (const texArg of candidates) {
+      try {
+        const inArg = `${Math.max(1, Math.round(line))}:${Math.max(1, Math.round(column))}:${texArg}`;
+        const { stdout } = await execFileAsync('synctex', ['view', '-i', inArg, '-o', fullPdf], {
+          cwd: projectDir,
+          timeout: 8000,
+        });
+
+        const text = String(stdout || '');
+        const pageMatch = text.match(/^Page:(\d+)$/m);
+        const hMatch = text.match(/^h:([\d.-]+)$/m);
+        const vMatch = text.match(/^v:([\d.-]+)$/m);
+        const wMatch = text.match(/^W:([\d.-]+)$/m);
+        const heightMatch = text.match(/^H:([\d.-]+)$/m);
+
+        if (pageMatch) {
+          return {
+            ok: true,
+            page: parseInt(pageMatch[1], 10),
+            box: {
+              x: hMatch ? parseFloat(hMatch[1]) : 72,
+              y: vMatch ? parseFloat(vMatch[1]) : 120,
+              width: wMatch ? Math.max(80, parseFloat(wMatch[1])) : 360,
+              height: heightMatch ? Math.max(14, parseFloat(heightMatch[1])) : 20,
+            },
+            highlightText: cleanHighlight,
+            method: 'synctex',
+          };
+        }
+      } catch (err) {
+        synctexErr = err.message;
+      }
+    }
+  } else {
+    synctexErr = 'SyncTeX file (.synctex.gz) not found yet.';
   }
 
-  const inArg = `${Math.max(1, Math.round(line))}:${Math.max(1, Math.round(column))}:${fullTex}`;
-  const { stdout } = await execFileAsync('synctex', ['view', '-i', inArg, '-o', fullPdf], {
-    cwd: projectDir,
-    timeout: 8000,
-  });
-
-  const text = String(stdout || '');
-  const pageMatch = text.match(/^Page:(\d+)$/m);
-  const hMatch = text.match(/^h:([\d.-]+)$/m);
-  const vMatch = text.match(/^v:([\d.-]+)$/m);
-  const wMatch = text.match(/^W:([\d.-]+)$/m);
-  const heightMatch = text.match(/^H:([\d.-]+)$/m);
-
-  if (!pageMatch) {
-    throw new Error(`Could not locate ${texFile}:${line} in ${pdfFile}.`);
+  // Fallback: match the current .tex line/selection/paragraph content directly against compiled PDF pages!
+  if (texText || paragraphText) {
+    const matched = await fallbackFindPdfPageByTexText(projectDir, pdfFile, texText, paragraphText);
+    if (matched) return matched;
   }
 
-  return {
-    ok: true,
-    page: parseInt(pageMatch[1], 10),
-    box: {
-      x: hMatch ? parseFloat(hMatch[1]) : 72,
-      y: vMatch ? parseFloat(vMatch[1]) : 120,
-      width: wMatch ? Math.max(80, parseFloat(wMatch[1])) : 360,
-      height: heightMatch ? Math.max(14, parseFloat(heightMatch[1])) : 20,
-    },
-  };
+  throw new Error(synctexErr || `Could not locate ${texFile}:${line} in ${pdfFile}.`);
 }

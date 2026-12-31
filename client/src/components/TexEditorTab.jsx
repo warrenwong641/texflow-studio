@@ -238,11 +238,49 @@ export default function TexEditorTab({
   const onCompileRef = useRef(onCompile);
   const onCloseTabRef = useRef(onCloseTab);
   const onCursorRef = useRef(onCursorLineChange);
+  const onLocateInPdfRef = useRef(onLocateInPdf);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCompileRef.current = onCompile;
   onCloseTabRef.current = onCloseTab;
   onCursorRef.current = onCursorLineChange;
+  onLocateInPdfRef.current = onLocateInPdf;
+
+  const [autoFollowPdf, setAutoFollowPdf] = useState(false);
+  const autoFollowTimerRef = useRef(null);
+
+  const triggerLocateInPdf = (explicitPos = null, opts = {}) => {
+    if (!tab.path.endsWith('.tex')) return;
+    const view = viewRef.current;
+    if (!view) return;
+    const doc = view.state.doc;
+    const sel = view.state.selection.main;
+    const pos = typeof explicitPos === 'number' ? Math.max(0, Math.min(doc.length, explicitPos)) : sel.head;
+    const lineObj = doc.lineAt(pos);
+    const line = lineObj.number;
+    const column = Math.max(1, pos - lineObj.from + 1);
+
+    // Use highlighted selection if user highlighted text (and wasn't Ctrl+Clicking elsewhere), else current line
+    const selectedRaw =
+      explicitPos === null && !sel.empty ? view.state.sliceDoc(sel.from, sel.to).trim() : '';
+    const texText = selectedRaw || lineObj.text.trim();
+
+    // Extract enclosing paragraph for rich content-matching fallback
+    let startL = line;
+    let endL = line;
+    while (startL > 1 && doc.line(startL - 1).text.trim() !== '') startL--;
+    while (endL < doc.lines && doc.line(endL + 1).text.trim() !== '') endL++;
+    const paragraphText = doc.sliceString(doc.line(startL).from, doc.line(endL).to).trim().slice(0, 1200);
+
+    onLocateInPdfRef.current?.({
+      texFile: tab.path,
+      line,
+      column,
+      texText: texText.slice(0, 400),
+      paragraphText,
+      silent: Boolean(opts.silent),
+    });
+  };
 
   const [selectionInfo, setSelectionInfo] = useState(null);
   const [lockedSelection, setLockedSelection] = useState(null);
@@ -434,6 +472,13 @@ export default function TexEditorTab({
             },
           },
           {
+            key: 'Mod-j',
+            run: () => {
+              triggerLocateInPdf(null);
+              return true;
+            },
+          },
+          {
             key: 'Mod-w',
             run: () => {
               onCloseTabRef.current?.(tab.id);
@@ -448,6 +493,20 @@ export default function TexEditorTab({
             },
           },
         ]),
+        EditorView.domEventHandlers({
+          mousedown(event, view) {
+            if (!tab.path.endsWith('.tex')) return false;
+            if ((event.ctrlKey || event.metaKey) && event.button === 0 && !event.shiftKey) {
+              const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+              if (pos !== null) {
+                event.preventDefault();
+                triggerLocateInPdf(pos);
+                return true;
+              }
+            }
+            return false;
+          },
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const isExternal = update.transactions.some((tr) => tr.annotation(externalSyncAnnotation));
@@ -467,6 +526,18 @@ export default function TexEditorTab({
       viewRef.current = null;
     };
   }, [tab.path]);
+
+  // Optional Overleaf-style Auto-Follow: when toggled ON, smoothly jump Compiled PDF as cursor moves paragraphs
+  useEffect(() => {
+    if (!autoFollowPdf || !tab.path.endsWith('.tex') || !cursorParagraph?.startLine) return;
+    if (autoFollowTimerRef.current) clearTimeout(autoFollowTimerRef.current);
+    autoFollowTimerRef.current = setTimeout(() => {
+      triggerLocateInPdf(null, { silent: true });
+    }, 450);
+    return () => {
+      if (autoFollowTimerRef.current) clearTimeout(autoFollowTimerRef.current);
+    };
+  }, [autoFollowPdf, cursorParagraph?.startLine, tab.path]);
 
   // Sync external edits (collaborators, AI fixes, initial load, history restore) without marking dirty
   useEffect(() => {
@@ -955,6 +1026,33 @@ export default function TexEditorTab({
             <span className="badge badge-success">Saved</span>
           )}
 
+          {tab.path.endsWith('.tex') && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-soft"
+                style={{ height: 22, padding: '0 8px', fontSize: 11, fontWeight: 600 }}
+                title="Go to current .tex line/selection in Compiled PDF (Shortcut: Ctrl+J or Ctrl+Click any line)"
+                onClick={() => triggerLocateInPdf(null)}
+              >
+                <Crosshair size={11} /> → PDF
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${autoFollowPdf ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
+                title={
+                  autoFollowPdf
+                    ? 'Auto-follow ON: Compiled PDF follows your cursor paragraph (click to disable)'
+                    : 'Turn ON to make Compiled PDF automatically follow your cursor paragraph'
+                }
+                onClick={() => setAutoFollowPdf((v) => !v)}
+              >
+                {autoFollowPdf ? 'Follow: On' : 'Follow'}
+              </button>
+            </div>
+          )}
+
           {(linkedCitationsInDoc.length > 0 || missingCitationsInDoc.length > 0) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 4, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Ref PDFs:</span>
@@ -1022,19 +1120,6 @@ export default function TexEditorTab({
                   ¶ <ChevronRight size={11} />
                 </button>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ height: 22, padding: '0 7px', fontSize: 11 }}
-                title="SyncTeX Forward Jump: locate the current cursor line in the Compiled PDF"
-                onClick={() => {
-                  const view = viewRef.current;
-                  const line = view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1;
-                  onLocateInPdf?.(tab.path, line);
-                }}
-              >
-                <Crosshair size={11} /> Locate in PDF
-              </button>
             </>
           )}
           {activeSelection && (

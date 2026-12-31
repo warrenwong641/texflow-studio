@@ -1437,22 +1437,37 @@ export default function App() {
     }
   }, [openTexFile, notify]);
 
-  // SyncTeX Forward Jump: .tex cursor line -> exact page & box in Compiled PDF
-  const handleLocateInPdf = useCallback(async (texFile, line) => {
+  // Forward Jump (.tex cursor/selection content -> exact page & highlight in Compiled PDF, like Overleaf)
+  const handleLocateInPdf = useCallback(async (arg1, arg2) => {
+    const payload =
+      typeof arg1 === 'object' && arg1 !== null
+        ? arg1
+        : { texFile: arg1 || 'main.tex', line: arg2 || 1, column: 1, texText: '', paragraphText: '', silent: false };
+    const { texFile = 'main.tex', line = 1, column = 1, texText = '', paragraphText = '', silent = false } = payload;
+
     try {
-      const res = await api.synctexView(projectRef.current, { texFile, line, pdfFile: 'main.pdf' });
+      const res = await api.synctexView(projectRef.current, {
+        texFile,
+        line,
+        column,
+        pdfFile: 'main.pdf',
+        texText,
+        paragraphText,
+      });
       if (res?.page) {
         openSystemTab('compiled-pdf', 'pane-pdf');
         setPdfJumpTarget({
           pdfPath: 'main.pdf',
           pageNumber: res.page,
-          synctexBox: res.box,
+          synctexBox: res.box || null,
+          highlightText: res.highlightText || '',
+          preferTextHighlight: Boolean(res.highlightText && !res.box),
           section: `${texFile}:L${line}`,
           ts: Date.now(),
         });
       }
     } catch (err) {
-      notify(err.message, 'info');
+      if (!silent) notify(err.message, 'info');
     }
   }, [notify]);
 
