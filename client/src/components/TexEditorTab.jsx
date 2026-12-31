@@ -190,6 +190,18 @@ const errorLinesField = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+const setJumpLineEffect = StateEffect.define();
+const jumpLineField = StateField.define({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setJumpLineEffect)) return e.value;
+    }
+    return decos.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 export default function TexEditorTab({
   project,
   tab,
@@ -220,6 +232,7 @@ export default function TexEditorTab({
 }) {
   const hostRef = useRef(null);
   const viewRef = useRef(null);
+  const jumpClearTimerRef = useRef(null);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onCompileRef = useRef(onCompile);
@@ -393,6 +406,7 @@ export default function TexEditorTab({
         syntaxHighlighting(latexHighlightStyle),
         EditorView.lineWrapping,
         errorLinesField,
+        jumpLineField,
         selectionPlugin,
         keymap.of([
           ...defaultKeymap,
@@ -494,13 +508,31 @@ export default function TexEditorTab({
     if (view.state.doc.length === 0 && (content || '').length > 0) return;
     const targetLine = Math.max(1, Math.min(jumpTarget.line || 1, view.state.doc.lines));
     const info = view.state.doc.line(targetLine);
+    const jumpDeco = Decoration.set([Decoration.line({ class: 'cm-jump-line' }).range(info.from)]);
     view.dispatch({
-      selection: { anchor: info.from, head: info.to },
-      effects: EditorView.scrollIntoView(info.from, { y: 'center' }),
+      selection: { anchor: info.from },
+      effects: [
+        setJumpLineEffect.of(jumpDeco),
+        EditorView.scrollIntoView(info.from, { y: 'center' }),
+      ],
     });
     view.focus();
     onClearJump?.();
+
+    if (jumpClearTimerRef.current) clearTimeout(jumpClearTimerRef.current);
+    jumpClearTimerRef.current = setTimeout(() => {
+      if (viewRef.current === view) {
+        view.dispatch({ effects: setJumpLineEffect.of(Decoration.none) });
+      }
+      jumpClearTimerRef.current = null;
+    }, 2200);
   }, [jumpTarget, tab.path, content]);
+
+  useEffect(() => {
+    return () => {
+      if (jumpClearTimerRef.current) clearTimeout(jumpClearTimerRef.current);
+    };
+  }, []);
 
   // Notify App whenever the active paragraph changes so Ref Snippets tab stays live-synced!
   useEffect(() => {

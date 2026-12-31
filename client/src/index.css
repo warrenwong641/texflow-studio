@@ -754,6 +754,11 @@ html, body, #root {
   background: var(--danger-soft) !important;
 }
 
+.cm-jump-line {
+  background: rgba(15, 118, 110, 0.16) !important;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .cm-grammar-mark {
   text-decoration: underline wavy var(--warm);
   text-underline-offset: 3px;

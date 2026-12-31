@@ -609,12 +609,17 @@ export default function App() {
     };
   }, [project]);
 
-  // Helper: open any file tab
-  const openTexFile = async (relPath) => {
+  // Helper: open any file tab (uses refs so callbacks like SyncTeX inverse jump never read stale project/file state)
+  const openTexFile = useCallback(async (rawRelPath) => {
+    const relPath = String(rawRelPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!relPath) return;
     const tabId = `tex:${relPath}`;
-    if (fileContents[relPath] === undefined) {
+    const targetProj = projectRef.current;
+
+    if (fileContentsRef.current[relPath] === undefined) {
       try {
-        const f = await api.readFile(project, relPath);
+        const f = await api.readFile(targetProj, relPath);
+        if (targetProj !== projectRef.current) return;
         setFileContents((prev) => ({ ...prev, [relPath]: f.content }));
       } catch (err) {
         notify(err.message, 'error');
@@ -632,7 +637,7 @@ export default function App() {
     }));
     setLayout((prev) => openTabInPane(prev, tabId, 'pane-editor'));
     setActiveTexPath(relPath);
-  };
+  }, [notify]);
 
   // One-click open Reference Paper PDF in tab (with optional exact page + text highlight jump!)
   const openRefPdf = (pdfPath, labelTitle = null, jumpOpts = null) => {
@@ -1398,26 +1403,28 @@ export default function App() {
     loadProjectData(project);
   };
 
-  const handleJumpToError = async (file, line) => {
-    await openTexFile(file);
-    setJumpTarget({ file, line, ts: Date.now() });
-  };
+  const handleJumpToError = useCallback(async (file, line) => {
+    const cleanFile = String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    await openTexFile(cleanFile);
+    setJumpTarget({ file: cleanFile, line, ts: Date.now() });
+  }, [openTexFile]);
 
   // SyncTeX Inverse Jump: double-click (with Snip OFF) or Ctrl+Click Compiled PDF -> exact .tex line
   const handleSynctexInverse = useCallback(async ({ page, x, y, clickedText = '' }) => {
     try {
       const res = await api.synctexEdit(projectRef.current, { pdfFile: 'main.pdf', page, x, y, clickedText });
       if (res?.file && res?.line) {
+        const cleanFile = String(res.file).replace(/\\/g, '/').replace(/^\.\//, '');
         setWorkspaceMode('edit');
-        await openTexFile(res.file);
-        setJumpTarget({ file: res.file, line: res.line, ts: Date.now() });
+        await openTexFile(cleanFile);
+        setJumpTarget({ file: cleanFile, line: res.line, ts: Date.now() });
         const suffix = res.method === 'text-fallback' ? ' (text match)' : '';
-        notify(`Jumped to ${res.file}:L${res.line}${suffix}`, 'info');
+        notify(`Jumped to ${cleanFile}:L${res.line}${suffix}`, 'info');
       }
     } catch (err) {
       notify(err.message, 'info');
     }
-  }, [notify]);
+  }, [openTexFile, notify]);
 
   // SyncTeX Forward Jump: .tex cursor line -> exact page & box in Compiled PDF
   const handleLocateInPdf = useCallback(async (texFile, line) => {
