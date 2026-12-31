@@ -1,9 +1,14 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { getReferencePapers, listAllFilesFlat, readTextFile, writeTextFile } from './projectService.js';
 import { buildConferenceCorpusPromptContext } from './conferenceCorpusService.js';
 import { callGeminiModel, getPublicAiSettings } from './aiService.js';
 import { recordSnapshot, restoreVersion } from './historyService.js';
+
+function sha256Str(s) {
+  return crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex');
+}
 
 export const OUTLINE_PARSER_VERSION = 3;
 const activeParseJobs = new Map(); // key -> Promise<outline>
@@ -504,7 +509,7 @@ function extractJsonObjectSafe(rawText) {
  * them into atomic concept blocks with clear concept titles and 1-sentence summaries,
  * and slices the exact original LaTeX verbatim (100% lossless, zero dropped equations!).
  */
-export async function parseTexToOutlineBlocksWithGemini(texContent = '') {
+export async function parseTexToOutlineBlocksWithGemini(texContent = '', projectId = null) {
   const localFallback = parseTexToOutlineBlocks(texContent);
   const body = String(texContent || '')
     .replace(/\r\n/g, '\n')
@@ -564,6 +569,8 @@ Partition ALL spans 1..${spans.length} into fine-grained concept blocks in valid
 
   try {
     const res = await callGeminiModel({
+      projectId,
+      sessionScope: 'outline',
       systemInstruction,
       userPrompt,
       expectJson: true,
@@ -655,7 +662,7 @@ export function reassembleBlocksToTex({ preamble = '', postamble = '', blocks = 
   return `${pre}${body}${post}`;
 }
 
-export async function loadOrParseProjectOutline(projectDir, mainFile = 'main.tex', forceReparse = false) {
+export async function loadOrParseProjectOutline(projectDir, mainFile = 'main.tex', forceReparse = false, projectId = null) {
   const outlinePath = path.join(projectDir, '.texflow', 'outline.json');
   const jobKey = `${path.resolve(projectDir)}::${mainFile}`;
 
@@ -697,7 +704,8 @@ export async function loadOrParseProjectOutline(projectDir, mainFile = 'main.tex
     } catch {
       texContent = '';
     }
-    const parsed = await parseTexToOutlineBlocksWithGemini(texContent);
+    const resolvedProjectId = projectId || path.basename(projectDir);
+    const parsed = await parseTexToOutlineBlocksWithGemini(texContent, resolvedProjectId);
     parsed.mainFile = mainFile;
     saveProjectOutline(projectDir, parsed, { markCommitted: true });
     return parsed;
@@ -791,6 +799,7 @@ export function loadOutlineSnapshotForCommit(projectDir, commitHash) {
  *   3. Loads the exact saved parsed outline for targetHash (or re-parses with Neon High if older commit)
  */
 export async function restoreOutlineForHistoryCommit({
+  projectId = null,
   projectDir,
   targetHash,
   currentOutline = null,
@@ -843,7 +852,7 @@ export async function restoreOutlineForHistoryCommit({
       blocks: attachLineNumbersToBlocks(restoredTex, restoredOutline.blocks),
     };
   } else {
-    restoredOutline = await parseTexToOutlineBlocksWithGemini(restoredTex);
+    restoredOutline = await parseTexToOutlineBlocksWithGemini(restoredTex, projectId || path.basename(projectDir));
     restoredOutline.mainFile = mainFile;
     saveOutlineSnapshotForCommit(projectDir, targetHash, restoredOutline);
   }
@@ -958,34 +967,96 @@ Respond using ONLY these exact delimiters (write raw LaTeX verbatim with no JSON
 <complete LaTeX content for the new block>
 <<<LATEX_END>>>`;
 
-  const userPrompt = `TARGET CONFERENCE: ${orgCtx.conference}${
-    orgCtx.corpusYearsRange ? ` (Top ${orgCtx.corpusPaperCount} most cited papers from ${orgCtx.corpusYearsRange})` : ''
-  }
+  const corpusHash = sha256Str(`${orgCtx.conference}|${orgCtx.corpusTextBlock}`);
+  const bibHash = sha256Str(orgCtx.bibPaperNames);
+  const texHash = sha256Str(orgCtx.currentTex);
+
+  const res = await callGeminiModel({
+    projectId,
+    sessionScope: 'outline',
+    expectJson: false,
+    modelOverride: getOutlineNeonModel(),
+    effortOverride: 'high',
+    timeoutMs: 240000,
+    prepareTurn: ({ isContinuation, session }) => {
+      let charsSaved = 0;
+      let unchangedTabsSkipped = 0;
+
+      const corpusSame =
+        isContinuation &&
+        session?.sentExtraBlocks?.get('outline:corpus')?.hash === corpusHash;
+      const bibSame =
+        isContinuation &&
+        session?.sentExtraBlocks?.get('outline:bib')?.hash === bibHash;
+      const texSame =
+        isContinuation &&
+        session?.sentExtraBlocks?.get('outline:tex')?.hash === texHash;
+
+      if (corpusSame) {
+        charsSaved += orgCtx.corpusTextBlock.length;
+        unchangedTabsSkipped += 1;
+      }
+      if (bibSame) {
+        charsSaved += orgCtx.bibPaperNames.length;
+        unchangedTabsSkipped += 1;
+      }
+      if (texSame) {
+        charsSaved += orgCtx.currentTex.length;
+        unchangedTabsSkipped += 1;
+      }
+
+      const userPrompt = `TARGET CONFERENCE: ${orgCtx.conference}${
+        orgCtx.corpusYearsRange ? ` (Top ${orgCtx.corpusPaperCount} most cited papers from ${orgCtx.corpusYearsRange})` : ''
+      }
 
 CURRENT .BIB PAPER NAMES (${orgCtx.bibCount} papers):
-${orgCtx.bibPaperNames}
+${bibSame ? '[UNCHANGED — exact .bib paper titles list already provided earlier in this same chat window]' : orgCtx.bibPaperNames}
 
 CURRENT FINE-GRAINED OUTLINE BLOCKS (in order):
 ${outlineSummary || '(none yet)'}
 ${edgeSummary ? `\nDIRECTED SKIP CONNECTIONS:\n${edgeSummary}\n` : ''}
 CURRENT MANUSCRIPT (${mainFile}):
-${orgCtx.currentTex}
+${texSame ? '[UNCHANGED — exact current manuscript already provided earlier in this same chat window]' : orgCtx.currentTex}
 
 REFERENCE STYLE CORPUS — TOP 10 MOST CITED ${orgCtx.conference} PAPERS (CONVERTED TO TEXT):
-${orgCtx.corpusTextBlock}
+${corpusSame ? `[UNCHANGED — top ${orgCtx.corpusPaperCount} ${orgCtx.conference} papers corpus already provided earlier in this same chat window]` : orgCtx.corpusTextBlock}
 
 USER REQUEST FOR NEW BLOCK (kind=${kind}):
 ${description}
 
 Generate the new LaTeX concept block matching ${orgCtx.conference} style and the user's existing notation.`;
 
-  const res = await callGeminiModel({
-    systemInstruction,
-    userPrompt,
-    expectJson: false,
-    modelOverride: getOutlineNeonModel(),
-    effortOverride: 'high',
-    timeoutMs: 240000,
+      return {
+        systemInstruction,
+        userPrompt,
+        deltaStats: {
+          unchangedTabsSkipped,
+          unchangedPdfsSkipped: 0,
+          charsSaved,
+          pdfBytesSaved: 0,
+        },
+        commitToSession: (sess) => {
+          sess.sentExtraBlocks.set('outline:corpus', {
+            hash: corpusHash,
+            label: `${orgCtx.conference} Top-10 Corpus`,
+            chars: orgCtx.corpusTextBlock.length,
+            sentTurn: sess.turnCount,
+          });
+          sess.sentExtraBlocks.set('outline:bib', {
+            hash: bibHash,
+            label: '.bib paper names',
+            chars: orgCtx.bibPaperNames.length,
+            sentTurn: sess.turnCount,
+          });
+          sess.sentExtraBlocks.set('outline:tex', {
+            hash: texHash,
+            label: mainFile,
+            chars: orgCtx.currentTex.length,
+            sentTurn: sess.turnCount,
+          });
+        },
+      };
+    },
   });
 
   if (res.handoff) {
@@ -1117,18 +1188,56 @@ CRITICAL REQUIREMENTS:
 <complete rewritten LaTeX body from Abstract through Conclusion>
 <<<DOCUMENT_BODY_END>>>`;
 
-    const userPrompt = `TARGET CONFERENCE: ${orgCtx.conference}${
-      orgCtx.corpusYearsRange ? ` (Top ${orgCtx.corpusPaperCount} most cited papers from ${orgCtx.corpusYearsRange})` : ''
-    }
+    const corpusHash = sha256Str(`${orgCtx.conference}|${orgCtx.corpusTextBlock}`);
+    const bibHash = sha256Str(orgCtx.bibPaperNames);
+    const texHash = sha256Str(orgCtx.currentTex);
+
+    const res = await callGeminiModel({
+      projectId,
+      sessionScope: 'outline',
+      expectJson: false,
+      modelOverride: getOutlineNeonModel(),
+      effortOverride: 'high',
+      timeoutMs: 300000,
+      prepareTurn: ({ isContinuation, session }) => {
+        let charsSaved = 0;
+        let unchangedTabsSkipped = 0;
+
+        const corpusSame =
+          isContinuation &&
+          session?.sentExtraBlocks?.get('outline:corpus')?.hash === corpusHash;
+        const bibSame =
+          isContinuation &&
+          session?.sentExtraBlocks?.get('outline:bib')?.hash === bibHash;
+        const texSame =
+          isContinuation &&
+          session?.sentExtraBlocks?.get('outline:tex')?.hash === texHash;
+
+        if (corpusSame) {
+          charsSaved += orgCtx.corpusTextBlock.length;
+          unchangedTabsSkipped += 1;
+        }
+        if (bibSame) {
+          charsSaved += orgCtx.bibPaperNames.length;
+          unchangedTabsSkipped += 1;
+        }
+        if (texSame) {
+          charsSaved += orgCtx.currentTex.length;
+          unchangedTabsSkipped += 1;
+        }
+
+        const userPrompt = `TARGET CONFERENCE: ${orgCtx.conference}${
+          orgCtx.corpusYearsRange ? ` (Top ${orgCtx.corpusPaperCount} most cited papers from ${orgCtx.corpusYearsRange})` : ''
+        }
 
 PROJECT .BIB PAPER TITLES (${orgCtx.bibCount} entries — titles only; look up details yourself only if really needed):
-${orgCtx.bibPaperNames}
+${bibSame ? '[UNCHANGED — exact .bib paper titles list already provided earlier in this same chat window]' : orgCtx.bibPaperNames}
 
 TOP 10 MOST CITED ${orgCtx.conference} PAPERS (CONVERTED TO TEXT — STYLE REFERENCE):
-${orgCtx.corpusTextBlock}
+${corpusSame ? `[UNCHANGED — top ${orgCtx.corpusPaperCount} ${orgCtx.conference} papers corpus already provided earlier in this same chat window]` : orgCtx.corpusTextBlock}
 
 ORIGINAL .TEX MANUSCRIPT (READ-ONLY REFERENCE FOR MACROS, NOTATION & CONTEXT — FOLLOW THE NEW ORDERED OUTLINE BELOW AND STRICTLY OMIT PUT-ASIDE BLOCKS):
-${orgCtx.currentTex}
+${texSame ? '[UNCHANGED — exact original .tex manuscript already provided earlier in this same chat window]' : orgCtx.currentTex}
 
 BLOCKS EXPLICITLY PUT ASIDE (DO NOT INCLUDE THESE IN THE REWRITTEN PAPER):
 ${asideList}
@@ -1141,13 +1250,37 @@ ${orderedOutlineSpec}
 
 Rewrite the entire document body cleanly between <<<DOCUMENT_BODY_START>>> and <<<DOCUMENT_BODY_END>>>.`;
 
-    const res = await callGeminiModel({
-      systemInstruction,
-      userPrompt,
-      expectJson: false,
-      modelOverride: getOutlineNeonModel(),
-      effortOverride: 'high',
-      timeoutMs: 300000,
+        return {
+          systemInstruction,
+          userPrompt,
+          deltaStats: {
+            unchangedTabsSkipped,
+            unchangedPdfsSkipped: 0,
+            charsSaved,
+            pdfBytesSaved: 0,
+          },
+          commitToSession: (sess) => {
+            sess.sentExtraBlocks.set('outline:corpus', {
+              hash: corpusHash,
+              label: `${orgCtx.conference} Top-10 Corpus`,
+              chars: orgCtx.corpusTextBlock.length,
+              sentTurn: sess.turnCount,
+            });
+            sess.sentExtraBlocks.set('outline:bib', {
+              hash: bibHash,
+              label: '.bib paper names',
+              chars: orgCtx.bibPaperNames.length,
+              sentTurn: sess.turnCount,
+            });
+            sess.sentExtraBlocks.set('outline:tex', {
+              hash: texHash,
+              label: mainFile,
+              chars: orgCtx.currentTex.length,
+              sentTurn: sess.turnCount,
+            });
+          },
+        };
+      },
     });
 
     if (!res.handoff && res.rawText) {
@@ -1194,7 +1327,7 @@ Rewrite the entire document body cleanly between <<<DOCUMENT_BODY_START>>> and <
   if (aiRewritten) {
     if (reparseWithAi) onStage?.('reparsing');
     reparsed = reparseWithAi
-      ? await parseTexToOutlineBlocksWithGemini(nextTex)
+      ? await parseTexToOutlineBlocksWithGemini(nextTex, projectId)
       : parseTexToOutlineBlocks(nextTex);
   }
   const savedOutline = saveProjectOutline(

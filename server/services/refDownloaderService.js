@@ -281,7 +281,7 @@ export async function downloadCitationPdf(projectId, citation, options = {}) {
 
   // 7. Gemini-Assisted Reference Discovery (resolves canonical title, arXiv ID, DOI, and open-access PDF URLs)
   if (!found) {
-    const aiHint = await findReferencePdfWithGemini(citation);
+    const aiHint = await findReferencePdfWithGemini(citation, projectId);
     if (aiHint) {
       const aiDirectCands = [];
       if (aiHint.arxivId) {
@@ -660,7 +660,7 @@ export async function addPaperToBibAndPdf(projectId, projectDir, rawQuery) {
     if (oaMeta && titleSimilarity(query, oaMeta.title) >= 0.65) {
       meta = oaMeta;
     } else {
-      const geminiMeta = await resolvePaperMetadataWithGemini(query);
+      const geminiMeta = await resolvePaperMetadataWithGemini(query, safeId);
       if (geminiMeta) {
         // Enrich Gemini's resolved arXiv ID / DOI via authoritative metadata when possible
         if (geminiMeta.arxivId) {

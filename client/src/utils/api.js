@@ -166,6 +166,10 @@ export const api = {
     request('/api/ai/gemini-web/login/callback', { method: 'POST', body: JSON.stringify({ callbackUrl }) }),
   cancelGeminiWebLogin: () => request('/api/ai/gemini-web/login/cancel', { method: 'POST' }),
   getGeminiWebQuota: () => request('/api/ai/gemini-web/quota'),
+  getAiSession: (project) =>
+    request(`/api/ai/session?project=${encodeURIComponent(project)}`),
+  resetAiSession: (project, scope = 'all') =>
+    request('/api/ai/session/reset', { method: 'POST', body: JSON.stringify({ project, scope }) }),
   previewContext: (project, openTabs) =>
     request('/api/ai/context-preview', { method: 'POST', body: JSON.stringify({ project, openTabs }) }),
   editHighlightRegion: (project, payload) =>

@@ -420,6 +420,7 @@ export async function labelProjectRefChunks(projectId, projectDir, options = {},
           });
 
           const labelsMap = await labelRefChunksBatchWithGemini({
+            projectId: safeId,
             paperTitle: entry.paperTitle,
             citationKey: entry.citationKey,
             pdfFullPath: path.join(getRefLibraryDir(safeId), entry.pdfName),
@@ -839,6 +840,7 @@ export async function matchParagraphToRefs(
     }
 
     const aiSelection = await selectReferenceChunksWithGemini({
+      projectId,
       paragraphText,
       sectionTitle,
       directPinpoints,

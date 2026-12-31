@@ -1,6 +1,19 @@
-import React, { useState } from 'react';
-import { Sparkles, Send, Loader2, Copy, ExternalLink, X, Image as ImageIcon } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Sparkles, Send, Loader2, Copy, ExternalLink, X, Image as ImageIcon, RotateCcw, Link2 } from 'lucide-react';
 import { api } from '../utils/api';
+
+function formatSavedBytes(charsSaved = 0, pdfBytesSaved = 0) {
+  const totalBytes = (charsSaved || 0) + (pdfBytesSaved || 0);
+  if (totalBytes >= 1024 * 1024) return `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (totalBytes >= 1024) return `${Math.round(totalBytes / 1024)} KB`;
+  if (totalBytes > 0) return `${totalBytes} B`;
+  return '';
+}
+
+const WELCOME_MSG = {
+  role: 'assistant',
+  text: 'Gemini Multi-Tab Assistant ready. Same project reuses one persistent Gemini chat window across tools & model switches, automatically skipping unchanged open tabs and already-uploaded PDFs.',
+};
 
 export default function AiChatTab({
   project,
@@ -13,21 +26,50 @@ export default function AiChatTab({
   collectOpenTabs,
   onNotify,
 }) {
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      text: 'Gemini Multi-Tab Assistant ready. Every question automatically includes all open .tex/.bib tabs, native PDF files from open PDF tabs (Compiled & Reference), and the Compile log.',
-    },
-  ]);
+  const [messages, setMessages] = useState([WELCOME_MSG]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [handoffPrompt, setHandoffPrompt] = useState('');
+  const [sessionState, setSessionState] = useState(null);
 
   const isPi = aiSettings?.provider !== 'gemini-api';
   const currentModel = isPi
     ? (aiSettings?.piModel || 'gemini-app/gemini-neon').replace(/^gemini-app\//, '')
     : aiSettings?.apiModel || 'gemini-helium';
   const currentEffort = aiSettings?.reasoningEffort || 'medium';
+
+  const refreshSession = async (proj = project) => {
+    if (!proj) return;
+    try {
+      const res = await api.getAiSession(proj);
+      setSessionState(res?.sessions?.main || null);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    setMessages([WELCOME_MSG]);
+    setHandoffPrompt('');
+    refreshSession(project);
+  }, [project]);
+
+  const handleResetChatWindow = async () => {
+    if (resetting || loading) return;
+    setResetting(true);
+    try {
+      const res = await api.resetAiSession(project, 'main');
+      setSessionState(res?.sessions?.main || null);
+      setMessages([WELCOME_MSG]);
+      setHandoffPrompt('');
+      onNotify?.('Started a fresh Gemini chat window for this project.', 'info');
+    } catch (err) {
+      onNotify?.(err.message, 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
 
   const sendMessage = async () => {
     const text = input.trim();
@@ -54,6 +96,7 @@ export default function AiChatTab({
       });
 
       if (sentAttachments.length > 0) onClearAttachments?.();
+      refreshSession(project);
 
       if (res.handoff) {
         setHandoffPrompt(res.readyPrompt);
@@ -65,12 +108,31 @@ export default function AiChatTab({
           },
         ]);
       } else {
+        const si = res.sessionInfo;
+        const savedStr = si ? formatSavedBytes(si.charsSaved, si.pdfBytesSaved) : '';
+        const reuseParts = [];
+        if (si?.reusedChatWindow) {
+          reuseParts.push(`Same chat #${si.turnCount}`);
+          if (si.modelSwitched) reuseParts.push('model switched in-window');
+          if (savedStr) {
+            const pdfNote = si.unchangedPdfsSkipped > 0 ? `, ${si.unchangedPdfsSkipped} PDF skipped` : '';
+            reuseParts.push(`saved ${savedStr}${pdfNote}`);
+          }
+        } else if (si?.conversationIdShort) {
+          reuseParts.push(`Chat #1 (${si.conversationIdShort})`);
+        }
         setMessages((prev) => [
           ...prev,
           {
             role: 'assistant',
             text: res.reply || '(empty response)',
-            meta: [res.model, res.effort ? `effort: ${res.effort}` : ''].filter(Boolean).join(' · '),
+            meta: [
+              res.model,
+              res.effort ? `effort: ${res.effort}` : '',
+              ...reuseParts,
+            ]
+              .filter(Boolean)
+              .join(' · '),
           },
         ]);
       }
@@ -82,20 +144,48 @@ export default function AiChatTab({
     }
   };
 
+  const totalSavedLabel = sessionState
+    ? formatSavedBytes(sessionState.totalCharsSaved, sessionState.totalPdfBytesSaved)
+    : '';
+  const sessionTooltip = sessionState?.active
+    ? `Active Gemini chat window: ${sessionState.conversationId}\nTurns: ${sessionState.turnCount}\nModels used in this window: ${(sessionState.modelsUsed || []).join(', ')}\nCached in window: ${sessionState.cachedTabsCount} text tab(s), ${sessionState.cachedPdfsCount} native PDF(s)${
+        totalSavedLabel ? `\nTotal repeat context skipped: ${totalSavedLabel}` : ''
+      }`
+    : 'Will open one persistent Gemini chat window for this project on the next AI call.';
+
   return (
     <div className="compile-tab">
       <div className="compile-toolbar" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <Sparkles size={14} style={{ color: 'var(--accent)' }} />
           <strong>Gemini Chat</strong>
           <span className="badge badge-accent">{openTabsSummary.length} tabs</span>
+          {sessionState?.active && (
+            <span
+              className="badge"
+              title={sessionTooltip}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                background: 'var(--accent-subtle, rgba(16,185,129,0.12))',
+                color: 'var(--accent)',
+                border: '1px solid var(--accent-border, rgba(16,185,129,0.28))',
+                cursor: 'help',
+              }}
+            >
+              <Link2 size={10} />
+              Same Chat · #{sessionState.turnCount}
+              {totalSavedLabel ? ` · -${totalSavedLabel}` : ''}
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <select
             className="project-select mono"
             style={{ height: 24, fontSize: 11, padding: '0 6px' }}
-            title="Select Gemini Model"
+            title="Select Gemini Model (switches model inside the SAME chat window)"
             value={currentModel}
             onChange={(e) => onUpdateModelEffort?.({ model: e.target.value })}
           >
@@ -129,6 +219,17 @@ export default function AiChatTab({
             <option value="medium">Effort: Med</option>
             <option value="high">Effort: High</option>
           </select>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+            title="Start a fresh Gemini chat window for this project (clears cached tab memory)"
+            disabled={resetting || loading}
+            onClick={handleResetChatWindow}
+          >
+            {resetting ? <Loader2 size={11} className="spin" /> : <RotateCcw size={11} />} New Chat
+          </button>
         </div>
       </div>
 

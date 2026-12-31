@@ -80,6 +80,8 @@ import {
   parsePastedGeminiResponse,
   chatWithContext,
   verifyUploadedRefPdfWithGemini,
+  getProjectChatSessionStatus,
+  resetProjectChatSession,
 } from './services/aiService.js';
 import { CollabManager } from './services/collabService.js';
 
@@ -266,7 +268,7 @@ app.get('/api/outline', async (req, res) => {
     const { projectId, projectDir } = getProjectFromReq(req);
     const mainFile = String(req.query.mainFile || 'main.tex');
     const forceReparse = req.query.reparse === 'true';
-    const outline = await loadOrParseProjectOutline(projectDir, mainFile, forceReparse);
+    const outline = await loadOrParseProjectOutline(projectDir, mainFile, forceReparse, projectId);
     const projectMeta = readProjectMeta(projectDir);
     const conferenceCorpus = projectMeta.conference
       ? getConferenceCorpusStatus(projectMeta.conference)
@@ -446,6 +448,7 @@ app.post('/api/outline/restore-history', async (req, res) => {
     const { targetHash, filePath = null, currentOutline = null, author = 'Local Author' } = req.body || {};
     if (!targetHash) return res.status(400).json({ error: 'Missing targetHash' });
     const result = await restoreOutlineForHistoryCommit({
+      projectId,
       projectDir,
       targetHash,
       currentOutline,
@@ -586,6 +589,7 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
       let verification = null;
       if (targetKey && !forceLink) {
         verification = await verifyUploadedRefPdfWithGemini({
+          projectId,
           pdfBuffer: req.file.buffer,
           originalFilename: req.file.originalname,
           expectedKey: targetKey,
@@ -1058,6 +1062,26 @@ app.get('/api/ai/gemini-web/quota', async (_req, res) => {
     res.json({ ok: true, quota });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/ai/session', (req, res) => {
+  try {
+    const { projectId } = getProjectFromReq(req);
+    res.json({ ok: true, projectId, sessions: getProjectChatSessionStatus(projectId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/session/reset', async (req, res) => {
+  try {
+    const { projectId } = getProjectFromReq(req);
+    const scope = String(req.body?.scope || 'all');
+    const reset = await resetProjectChatSession(projectId, scope);
+    res.json({ ok: true, projectId, reset, sessions: getProjectChatSessionStatus(projectId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
