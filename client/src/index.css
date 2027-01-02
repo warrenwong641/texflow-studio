@@ -403,20 +403,15 @@ html, body, #root {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  opacity: 0;
 }
 
 .tree-row-actions .tree-download-btn {
-  opacity: 0.62;
   text-decoration: none;
   color: var(--text-secondary);
 }
 
-.tree-row-actions .tree-delete-btn {
-  opacity: 0;
-}
-
-.tree-row:hover .tree-row-actions .tree-download-btn,
-.tree-row:hover .tree-row-actions .tree-delete-btn {
+.tree-row:hover .tree-row-actions {
   opacity: 1;
 }
 

@@ -95,15 +95,6 @@ function FileTreeNode({ node, depth = 0, project, activePath, onOpenFile, onOpen
         {node.name}
       </span>
       <div className="tree-row-actions">
-        <a
-          className="tab-close-btn tree-download-btn"
-          href={api.downloadFileUrl(project, node.path)}
-          download={node.name}
-          title={`Download ${node.name}`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Download size={11} />
-        </a>
         {node.path !== 'main.tex' && (
           <button
             type="button"
@@ -117,6 +108,15 @@ function FileTreeNode({ node, depth = 0, project, activePath, onOpenFile, onOpen
             <Trash2 size={11} />
           </button>
         )}
+        <a
+          className="tab-close-btn tree-download-btn"
+          href={api.downloadFileUrl(project, node.path)}
+          download={node.name}
+          title={`Download ${node.name}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Download size={11} />
+        </a>
       </div>
     </div>
   );
