@@ -88,7 +88,75 @@ function renderInline(text, keyPrefix = 'in') {
 }
 
 /**
- * Render non-code / non-display-math Markdown blocks (headings, bullet/numbered lists, paragraphs).
+ * Split a Markdown table row into cells while respecting inline math ($...$),
+ * inline code (`...`), and escaped pipes (\|).
+ */
+function splitTableRow(rawLine) {
+  let line = String(rawLine || '').trim();
+  if (line.startsWith('|')) line = line.slice(1);
+  if (line.endsWith('|') && !line.endsWith('\\|')) line = line.slice(0, -1);
+
+  const cells = [];
+  let buf = '';
+  let inMath = false;
+  let inCode = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      if (line[i + 1] === '|' && !inMath && !inCode) {
+        buf += '|';
+        i++;
+        continue;
+      }
+      buf += ch + line[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === '`' && !inMath) {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (ch === '$' && !inCode) {
+      inMath = !inMath;
+      buf += ch;
+      continue;
+    }
+    if (ch === '|' && !inMath && !inCode) {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+const TABLE_SEP_RX = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+const HR_LINE_RX = /^\s*(?:---+|\*\*\*+|___+)\s*$/;
+
+function parseTableAlignments(sepLine) {
+  return splitTableRow(sepLine).map((cell) => {
+    const c = cell.trim();
+    const left = c.startsWith(':');
+    const right = c.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+function isTableStart(lines, idx) {
+  if (idx + 1 >= lines.length) return false;
+  const header = lines[idx] || '';
+  const sep = lines[idx + 1] || '';
+  return header.includes('|') && TABLE_SEP_RX.test(sep);
+}
+
+/**
+ * Render non-code / non-display-math Markdown blocks (headings, tables, rules, bullet/numbered lists, paragraphs).
  */
 function renderMarkdownChunk(chunk, keyPrefix) {
   const lines = String(chunk || '').split('\n');
@@ -101,6 +169,101 @@ function renderMarkdownChunk(chunk, keyPrefix) {
     const trimmed = line.trim();
     if (!trimmed) {
       i++;
+      continue;
+    }
+
+    // Horizontal rule (---, ***, ___)
+    if (HR_LINE_RX.test(trimmed)) {
+      elements.push(
+        <hr
+          key={`${keyPrefix}-hr-${blockIdx++}`}
+          style={{ border: 'none', borderTop: '1px solid var(--border-subtle)', margin: '10px 0' }}
+        />
+      );
+      i++;
+      continue;
+    }
+
+    // GFM Markdown Table (header + separator + data rows)
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(lines[i]);
+      const aligns = parseTableAlignments(lines[i + 1]);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length) {
+        const rowLine = lines[i];
+        const rowTrim = rowLine.trim();
+        if (!rowTrim || !rowTrim.includes('|') || HR_LINE_RX.test(rowTrim)) break;
+        bodyRows.push(splitTableRow(rowLine));
+        i++;
+      }
+      const tblKey = `${keyPrefix}-tbl-${blockIdx++}`;
+      elements.push(
+        <div
+          key={tblKey}
+          style={{
+            margin: '8px 0',
+            overflowX: 'auto',
+            borderRadius: 6,
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          <table
+            style={{
+              width: '100%',
+              borderCollapse: 'collapse',
+              fontSize: 12,
+              lineHeight: 1.45,
+            }}
+          >
+            <thead>
+              <tr style={{ background: 'rgba(127, 127, 127, 0.08)' }}>
+                {headers.map((hCell, cIdx) => (
+                  <th
+                    key={cIdx}
+                    style={{
+                      textAlign: aligns[cIdx] || 'left',
+                      padding: '6px 9px',
+                      borderBottom: '1px solid var(--border-subtle)',
+                      borderRight: cIdx < headers.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                      fontWeight: 700,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {renderInline(hCell, `${tblKey}-h-${cIdx}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  style={{
+                    background: rIdx % 2 === 1 ? 'rgba(127, 127, 127, 0.035)' : 'transparent',
+                  }}
+                >
+                  {headers.map((_, cIdx) => (
+                    <td
+                      key={cIdx}
+                      style={{
+                        textAlign: aligns[cIdx] || 'left',
+                        padding: '5px 9px',
+                        borderBottom: rIdx < bodyRows.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                        borderRight: cIdx < headers.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                        verticalAlign: 'middle',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {renderInline(row[cIdx] ?? '', `${tblKey}-r${rIdx}-c${cIdx}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
       continue;
     }
 
@@ -163,11 +326,13 @@ function renderMarkdownChunk(chunk, keyPrefix) {
       continue;
     }
 
-    // Regular paragraph: gather consecutive non-empty, non-list, non-heading lines
+    // Regular paragraph: gather consecutive non-empty, non-list, non-heading, non-table, non-hr lines
     const paraLines = [];
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
+      !HR_LINE_RX.test(lines[i].trim()) &&
+      !isTableStart(lines, i) &&
       !/^#{1,4}\s+/.test(lines[i].trim()) &&
       !/^\s*[-*•]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
