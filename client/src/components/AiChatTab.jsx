@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Sparkles, Send, Loader2, Copy, ExternalLink, X, Image as ImageIcon } from 'lucide-react';
 import { api } from '../utils/api';
 
@@ -6,6 +6,58 @@ const WELCOME_MSG = {
   role: 'assistant',
   text: 'Gemini Multi-Tab Assistant ready. Every question automatically includes your open .tex/.bib tabs, open PDF tabs, and the Compile log.',
 };
+
+// Persists chat messages per project across tab close/reopen, project switches, and page refreshes
+const chatMemoryCache = new Map(); // projectId -> { messages, handoffPrompt }
+
+function chatStorageKey(projId) {
+  return `texflow-chat-history-v1:${projId || 'default'}`;
+}
+
+function loadSavedChatForProject(projId) {
+  const key = projId || 'default';
+  if (chatMemoryCache.has(key)) {
+    return chatMemoryCache.get(key);
+  }
+  try {
+    const raw = localStorage.getItem(chatStorageKey(key));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const entry = { messages: parsed, handoffPrompt: '' };
+        chatMemoryCache.set(key, entry);
+        return entry;
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  const initial = { messages: [WELCOME_MSG], handoffPrompt: '' };
+  chatMemoryCache.set(key, initial);
+  return initial;
+}
+
+function persistChatForProject(projId, messages, handoffPrompt = '') {
+  const key = projId || 'default';
+  const trimmed = Array.isArray(messages) && messages.length > 0 ? messages.slice(-80) : [WELCOME_MSG];
+  chatMemoryCache.set(key, { messages: trimmed, handoffPrompt });
+  try {
+    // Strip large base64 image payloads for localStorage while keeping attachment labels & full text
+    const serializable = trimmed.slice(-60).map((m) => ({
+      role: m.role,
+      text: m.text,
+      ...(m.meta ? { meta: m.meta } : {}),
+      ...(m.attachments?.length
+        ? { attachmentLabels: m.attachments.map((a) => a.label).filter(Boolean) }
+        : m.attachmentLabels?.length
+          ? { attachmentLabels: m.attachmentLabels }
+          : {}),
+    }));
+    localStorage.setItem(chatStorageKey(key), JSON.stringify(serializable));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 export default function AiChatTab({
   project,
@@ -17,10 +69,13 @@ export default function AiChatTab({
   collectOpenTabs,
   onNotify,
 }) {
-  const [messages, setMessages] = useState([WELCOME_MSG]);
+  const initial = loadSavedChatForProject(project);
+  const [messages, setMessages] = useState(initial.messages);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [handoffPrompt, setHandoffPrompt] = useState('');
+  const [handoffPrompt, setHandoffPrompt] = useState(initial.handoffPrompt);
+  const activeProjectRef = useRef(project);
+  const messagesEndRef = useRef(null);
 
   const isPi = aiSettings?.provider !== 'gemini-api';
   const currentModel = isPi
@@ -28,14 +83,25 @@ export default function AiChatTab({
     : aiSettings?.apiModel || 'gemini-helium';
   const currentEffort = aiSettings?.reasoningEffort || 'medium';
 
+  // Restore saved chat history whenever switching projects or reopening the tab
   useEffect(() => {
-    setMessages([WELCOME_MSG]);
-    setHandoffPrompt('');
+    activeProjectRef.current = project;
+    const saved = loadSavedChatForProject(project);
+    setMessages(saved.messages);
+    setHandoffPrompt(saved.handoffPrompt || '');
   }, [project]);
+
+  // Keep in-memory & localStorage history synchronized whenever messages change
+  useEffect(() => {
+    if (activeProjectRef.current !== project) return;
+    persistChatForProject(project, messages, handoffPrompt);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [project, messages, handoffPrompt]);
 
   const sendMessage = async () => {
     const text = input.trim();
     if ((!text && aiAttachments.length === 0) || loading) return;
+    const targetProject = project;
     const effectiveText = text || 'Please analyze the attached PDF selection(s).';
     const sentAttachments = [...aiAttachments];
     const nextHistory = [
@@ -43,12 +109,13 @@ export default function AiChatTab({
       { role: 'user', text: effectiveText, attachments: sentAttachments },
     ];
     setMessages(nextHistory);
+    persistChatForProject(targetProject, nextHistory, '');
     setInput('');
     setLoading(true);
     setHandoffPrompt('');
 
     try {
-      const res = await api.chatWithContext(project, {
+      const res = await api.chatWithContext(targetProject, {
         openTabs: collectOpenTabs(),
         message: effectiveText,
         history: nextHistory.map((m) => ({ role: m.role, text: m.text })),
@@ -59,30 +126,36 @@ export default function AiChatTab({
 
       if (sentAttachments.length > 0) onClearAttachments?.();
 
-      if (res.handoff) {
-        setHandoffPrompt(res.readyPrompt);
-        setMessages((prev) => [
-          ...prev,
-          {
+      const replyMsg = res.handoff
+        ? {
             role: 'assistant',
             text: `Manual Web Handoff mode is active (${res.contextSummary?.length || 0} open tabs packed, ~${res.estimatedTokens} tokens). Click "Copy Prompt & Open Gemini Web" below, or switch to Gemini Web Direct in AI Settings.`,
-          },
-        ]);
-      } else {
-        setMessages((prev) => [
-          ...prev,
-          {
+          }
+        : {
             role: 'assistant',
             text: res.reply || '(empty response)',
             meta: [res.model, res.effort ? `effort: ${res.effort}` : ''].filter(Boolean).join(' · '),
-          },
-        ]);
+          };
+
+      const updated = [...nextHistory, replyMsg];
+      persistChatForProject(targetProject, updated, res.handoff ? res.readyPrompt : '');
+
+      if (activeProjectRef.current === targetProject) {
+        if (res.handoff) setHandoffPrompt(res.readyPrompt);
+        setMessages(updated);
       }
     } catch (err) {
-      setMessages((prev) => [...prev, { role: 'assistant', text: `Error: ${err.message}` }]);
+      const errMsg = { role: 'assistant', text: `Error: ${err.message}` };
+      const updated = [...nextHistory, errMsg];
+      persistChatForProject(targetProject, updated, '');
+      if (activeProjectRef.current === targetProject) {
+        setMessages(updated);
+      }
       onNotify?.(err.message, 'error');
     } finally {
-      setLoading(false);
+      if (activeProjectRef.current === targetProject) {
+        setLoading(false);
+      }
     }
   };
 
@@ -177,6 +250,19 @@ export default function AiChatTab({
                 ))}
               </div>
             )}
+            {!m.attachments?.length && m.attachmentLabels?.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 5 }}>
+                {m.attachmentLabels.map((lbl, idx) => (
+                  <span
+                    key={idx}
+                    className="badge"
+                    style={{ fontSize: 10, background: 'rgba(255,255,255,0.2)', color: 'inherit', border: '1px solid rgba(255,255,255,0.35)' }}
+                  >
+                    <ImageIcon size={10} /> {lbl}
+                  </span>
+                ))}
+              </div>
+            )}
             {m.text}
             {m.meta && (
               <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 5 }}>
@@ -185,6 +271,7 @@ export default function AiChatTab({
             )}
           </div>
         ))}
+        <div ref={messagesEndRef} />
 
         {loading && (
           <div style={{ alignSelf: 'flex-start', fontSize: 12, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>

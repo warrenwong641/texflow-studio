@@ -965,15 +965,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [handleCloseTab]);
 
-  // Save all dirty files before compiling
+  // Save all dirty files before compiling (runs silently without popping up or focusing Compile & AI Fix tab)
   const handleCompile = useCallback(async (opts = {}) => {
     const backgroundForOutline = Boolean(opts?.backgroundForOutline);
     if (compiling) return;
     setCompiling(true);
     setLiveLog('');
-    if (!backgroundForOutline) {
-      openSystemTab('compile', 'pane-compile');
-    }
 
     try {
       const targetProj = projectRef.current;
