@@ -50,7 +50,7 @@ import { AiSettingsModal } from './components/Modals';
 import { NewProjectModal, ConferenceSettingsModal } from './components/ProjectModals';
 import GitSyncModal from './components/GitSyncModal';
 
-function FileTreeNode({ node, depth = 0, activePath, onOpenFile, onOpenPdf, onDelete }) {
+function FileTreeNode({ node, depth = 0, project, activePath, onOpenFile, onOpenPdf, onDelete }) {
   const [expanded, setExpanded] = useState(true);
   if (node.type === 'directory') {
     return (
@@ -69,6 +69,7 @@ function FileTreeNode({ node, depth = 0, activePath, onOpenFile, onOpenPdf, onDe
               key={child.path}
               node={child}
               depth={depth + 1}
+              project={project}
               activePath={activePath}
               onOpenFile={onOpenFile}
               onOpenPdf={onOpenPdf}
@@ -93,11 +94,20 @@ function FileTreeNode({ node, depth = 0, activePath, onOpenFile, onOpenPdf, onDe
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {node.name}
       </span>
-      {node.path !== 'main.tex' && (
-        <div className="tree-row-actions">
+      <div className="tree-row-actions">
+        <a
+          className="tab-close-btn tree-download-btn"
+          href={api.downloadFileUrl(project, node.path)}
+          download={node.name}
+          title={`Download ${node.name}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Download size={11} />
+        </a>
+        {node.path !== 'main.tex' && (
           <button
             type="button"
-            className="tab-close-btn"
+            className="tab-close-btn tree-delete-btn"
             title={`Delete ${node.path}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -106,8 +116,8 @@ function FileTreeNode({ node, depth = 0, activePath, onOpenFile, onOpenPdf, onDe
           >
             <Trash2 size={11} />
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -2041,6 +2051,7 @@ export default function App() {
                   <FileTreeNode
                     key={node.path}
                     node={node}
+                    project={project}
                     activePath={activeTexPath}
                     onOpenFile={openTexFile}
                     onOpenPdf={openRefPdf}
@@ -2278,6 +2289,15 @@ export default function App() {
                       >
                         <BookOpen size={11} /> Open PDF Tab
                       </button>
+                      <a
+                        className="btn btn-sm btn-ghost btn-icon"
+                        href={api.downloadFileUrl(project, cit.pdfPath)}
+                        download={cit.pdfName || `${cit.key}.pdf`}
+                        title={`Download ${cit.pdfName || `${cit.key}.pdf`}`}
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <Download size={11} />
+                      </a>
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost btn-icon"
@@ -2302,6 +2322,15 @@ export default function App() {
                       >
                         <BookOpen size={11} /> Open PDF Tab
                       </button>
+                      <a
+                        className="btn btn-sm btn-ghost btn-icon"
+                        href={api.downloadFileUrl(project, p.path)}
+                        download={p.name}
+                        title={`Download ${p.name}`}
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <Download size={11} />
+                      </a>
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost btn-icon"

@@ -491,6 +491,26 @@ app.get('/api/file', (req, res) => {
   }
 });
 
+app.get('/api/file/download', (req, res) => {
+  try {
+    const { projectId, projectDir } = getProjectFromReq(req);
+    const relPath = String(req.query.path || '').trim();
+    if (!relPath) return res.status(400).json({ error: 'Missing file path' });
+    const full = relPath.startsWith('ref:')
+      ? resolveSafeRefPath(projectId, relPath)
+      : resolveSafePath(projectDir, relPath);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      return res.status(404).json({ error: `File not found: ${relPath}` });
+    }
+    const cleanName = path.basename(relPath.replace(/^ref:/i, '')).replace(/["\r\n\\]/g, '_') || 'download';
+    res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    fs.createReadStream(full).pipe(res);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.put('/api/file', async (req, res) => {
   try {
     const { projectId, projectDir } = getProjectFromReq(req);

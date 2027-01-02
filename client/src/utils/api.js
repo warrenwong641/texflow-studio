@@ -121,6 +121,8 @@ export const api = {
 
   pdfUrl: (project, filePath, bust = '') =>
     `/api/pdf?project=${encodeURIComponent(project)}&path=${encodeURIComponent(filePath)}${bust ? `&t=${bust}` : ''}`,
+  downloadFileUrl: (project, filePath) =>
+    `/api/file/download?project=${encodeURIComponent(project)}&path=${encodeURIComponent(filePath)}`,
   extractPdfText: (project, filePath) =>
     request(`/api/pdf/text?project=${encodeURIComponent(project)}&path=${encodeURIComponent(filePath)}`),
   exportZipUrl: (project, includeHistory = false) =>
