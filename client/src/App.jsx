@@ -17,8 +17,6 @@ import {
   Trash2,
   Loader2,
   FolderPlus,
-  Terminal,
-  FileText,
   MessageSquare,
   AlertTriangle,
   Layers,
@@ -1857,36 +1855,16 @@ export default function App() {
           </button>
 
           {workspaceMode !== 'outline' && (
-            <>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => openSystemTab('compile', 'pane-compile')}
-                title="Focus Compile & AI Fix Tab"
-              >
-                <Terminal size={13} />
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => openSystemTab('compiled-pdf', 'pane-pdf')}
-                title="Focus Compiled PDF Tab"
-              >
-                <FileText size={13} />
-              </button>
-
-              <button
-                id="btn-open-chat"
-                type="button"
-                className="btn"
-                onClick={() => openSystemTab('ai-chat', 'pane-compile')}
-                title="Open / Focus Gemini Chat Tab"
-              >
-                <MessageSquare size={13} style={{ color: 'var(--accent)' }} />
-                Chat
-              </button>
-            </>
+            <button
+              id="btn-open-chat"
+              type="button"
+              className="btn"
+              onClick={() => openSystemTab('ai-chat', 'pane-compile')}
+              title="Open / Focus Gemini Chat Tab"
+            >
+              <MessageSquare size={13} style={{ color: 'var(--accent)' }} />
+              Chat
+            </button>
           )}
         </div>
 
