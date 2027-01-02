@@ -19,6 +19,7 @@ import {
   FolderPlus,
   Terminal,
   FileText,
+  MessageSquare,
   AlertTriangle,
   Layers,
   Settings,
@@ -34,6 +35,7 @@ import {
   updateSplitRatio,
   getAllOpenTabIds,
   findPaneById,
+  findPaneContainingTab,
 } from './utils/layoutTree';
 import DockWorkspace from './components/DockWorkspace';
 import TexEditorTab from './components/TexEditorTab';
@@ -965,12 +967,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [handleCloseTab]);
 
-  // Save all dirty files before compiling (runs silently without popping up or focusing Compile & AI Fix tab)
+  // Save all dirty files before compiling:
+  // Opens a Compile tab ONLY if none is currently open; if one already exists, does not steal focus to it.
   const handleCompile = useCallback(async (opts = {}) => {
     const backgroundForOutline = Boolean(opts?.backgroundForOutline);
     if (compiling) return;
     setCompiling(true);
     setLiveLog('');
+    if (!backgroundForOutline && !findPaneContainingTab(layoutRef.current, 'compile')) {
+      openSystemTab('compile', 'pane-compile');
+    }
 
     try {
       const targetProj = projectRef.current;
@@ -1858,6 +1864,17 @@ export default function App() {
                 title="Focus Compiled PDF Tab"
               >
                 <FileText size={13} />
+              </button>
+
+              <button
+                id="btn-open-chat"
+                type="button"
+                className="btn"
+                onClick={() => openSystemTab('ai-chat', 'pane-compile')}
+                title="Open / Focus Gemini Chat Tab"
+              >
+                <MessageSquare size={13} style={{ color: 'var(--accent)' }} />
+                Chat
               </button>
             </>
           )}

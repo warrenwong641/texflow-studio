@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Sparkles, Send, Loader2, Copy, ExternalLink, X, Image as ImageIcon } from 'lucide-react';
 import { api } from '../utils/api';
+import ChatMarkdownMath from './ChatMarkdownMath';
 
 const WELCOME_MSG = {
   role: 'assistant',
@@ -220,9 +221,9 @@ export default function AiChatTab({
               background: m.role === 'user' ? 'var(--accent)' : 'var(--bg-subtle)',
               color: m.role === 'user' ? 'var(--accent-text)' : 'var(--text-primary)',
               border: m.role === 'user' ? 'none' : '1px solid var(--border-subtle)',
-              whiteSpace: 'pre-wrap',
+              whiteSpace: m.role === 'user' ? 'pre-wrap' : 'normal',
               fontSize: 12.5,
-              lineHeight: 1.5,
+              lineHeight: 1.55,
             }}
           >
             {m.attachments?.length > 0 && (
@@ -263,7 +264,7 @@ export default function AiChatTab({
                 ))}
               </div>
             )}
-            {m.text}
+            {m.role === 'assistant' ? <ChatMarkdownMath content={m.text} /> : m.text}
             {m.meta && (
               <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 5 }}>
                 {m.meta}
